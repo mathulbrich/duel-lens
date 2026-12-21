@@ -10,7 +10,7 @@
 // card onto its box and straight back onto the card, the box never goes. Last, the bigger picture (the user's report:
 // the box went, and had to be scrolled): a card whose box sits above it, with more room below; a click on the box's
 // picture shows it bigger, and for 1.5 s (and after a 2 px move) the box stays above its card under the pointer,
-// does not scroll, and holds the whole bigger picture; a click on the bigger picture shrinks it and the box stays.
+// does not scroll, and holds the whole bigger picture; a click on the bigger picture shrinks it; the box shrinks back and stays while the pointer rests, and goes once the pointer really moves off it.
 import { execFileSync } from 'node:child_process';
 import { createReadStream, existsSync } from 'node:fs';
 import http from 'node:http';
@@ -216,7 +216,9 @@ try {
   const inside = (r: Rect, x: number, y: number) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
   const check = (what: string, b: HoverBox, wantBig: boolean): void => {
     if (!b) return void failures.push(`bigger picture: ${what}: no box`);
-    if (!inside(b.rect, at.x, at.y)) failures.push(`bigger picture: ${what}: the box ${JSON.stringify(b.rect)} is no longer under the pointer (${Math.round(at.x)}, ${Math.round(at.y)})`);
+    // Shrunk back, the box is placed by its card again and may well have left the still pointer: it stays all the same
+    // (the leave its own shrink causes does not count until the pointer really moves).
+    if (wantBig && !inside(b.rect, at.x, at.y)) failures.push(`bigger picture: ${what}: the box ${JSON.stringify(b.rect)} is no longer under the pointer (${Math.round(at.x)}, ${Math.round(at.y)})`);
     if (b.rect.y + b.rect.h > 360 - 6) failures.push(`bigger picture: ${what}: the box moved off its side above the card (${JSON.stringify(b.rect)})`);
     if (b.scroll) failures.push(`bigger picture: ${what}: the box scrolls (${b.scroll} px)`);
     if (wantBig && !b.big) failures.push(`bigger picture: ${what}: the picture is not bigger`);
@@ -243,10 +245,31 @@ try {
   at.y += 1;
   await page.mouse.move(at.x, at.y); // a hand at rest still moves
   await watch('bigger, after a 2 px move', 600, true);
+  // Onto the top of the bigger picture, which the shrunk box will not reach: the shrink takes the box from under the
+  // still pointer, and the pointerleave that causes must not take the box away.
+  if (grown?.big) {
+    at.x = grown.big.x + grown.big.w / 2;
+    at.y = grown.big.y + 20;
+    await page.mouse.move(at.x, at.y, { steps: 3 });
+    await watch('bigger, at the top of the picture', 300, true);
+  }
   await page.mouse.down(); // a click on the bigger picture shrinks it
   await page.mouse.up();
   const shrunk = await watch('shrunk again', 600, false);
   console.log(`bigger picture: shrunk ${JSON.stringify(shrunk)}`);
+  if (shrunk && grown && shrunk.rect.h >= grown.rect.h - 1) failures.push(`bigger picture: the box kept its big height after the shrink (${shrunk.rect.h} px, grown ${grown.rect.h} px)`);
+  // The pointer now rests off the shrunk box and off the card: a real move lets the box go (the usual rule, after
+  // Live's hide timer), where the shrink's own pointerleave did not.
+  if (shrunk && !inside(shrunk.rect, at.x, at.y)) {
+    await page.mouse.move(at.x + 2, at.y + 1);
+    let still: HoverBox = shrunk;
+    for (let i = 0; i < 25 && still; i++) {
+      await sleep(40);
+      still = await hoverBox();
+    }
+    console.log(`bigger picture: after a real move off the box and the card: ${still ? `still there ${JSON.stringify(still.rect)}` : 'gone'}`);
+    if (still) failures.push(`bigger picture: the box stayed after a real move off it and off its card (${JSON.stringify(still.rect)})`);
+  } else console.log('bigger picture: the shrunk box is still under the pointer; no leave to test');
 } catch (e) {
   failures.push(e instanceof Error ? (e.stack ?? e.message) : String(e));
 } finally {

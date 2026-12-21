@@ -254,8 +254,7 @@ function Thumb({ src }: { src: string | null | undefined }) {
 export function Popover(props: PopoverProps) {
   const { anchor, state, images, thumbs, cropImage, ai, picked, keepPending, onClose, onKeep, onCorrect, onAskAi, onOpenOptions, onFindCard, handle, hover, passive } = props;
   const ref = useRef<HTMLDivElement>(null);
-  /** `room`: the most height the box has where it is (its max-height, else the window's less 16 px). */
-  const [place, setPlace] = useState<{ p: Placement & { maxH?: number }; arrow: number; room: number } | null>(null);
+  const [place, setPlace] = useState<{ p: Placement & { maxH?: number }; arrow: number } | null>(null);
   // "Wrong card?": a name search for when none of the chips above are right (its own component,
   // src/content/wrong-card.tsx). Closes (and resets) whenever a new scan's popover mounts, since
   // `key={pin.seq}` in app.tsx remounts the whole Popover for each one.
@@ -267,13 +266,41 @@ export function Popover(props: PopoverProps) {
   const [findOpen, setFindOpen] = useState(false);
   // The card's picture shown bigger, over the box (card-view.tsx). Esc and × shrink it first (the card box review).
   const [big, setBigNow] = useState(props.startBig === true);
-  // Shrunk with the pointer on the box, the box stays as tall as it was until the pointer leaves it: it never shrinks
-  // from under the pointer, which would let a box shown by hovering go (the user's report).
-  const [hold, setHold] = useState<number | null>(null);
+  // The box shrinks back at once with its picture: a height held until the pointer left counted as the bug (the
+  // 0.11.0 reports: empty room under the card's text). A box that goes once the pointer is on neither it nor its card
+  // (the hover box: `hover`, or Live's, which calls back on `onLeave`) may so go from under the still pointer; the
+  // browser then fires a pointerleave that is not the pointer leaving, and would start the hide timer (the first
+  // report: the box went). That leave is ignored until the pointer really moves; then, off the box, it counts, and the
+  // usual rule applies (on neither box nor card, the box goes after the hide timer).
   const pointerOn = useRef(false);
+  const goesWithPointer = !!hover || !!props.onLeave;
+  /** The grace after a shrink under the pointer: `left`, a leave was swallowed meanwhile (it counts at the next move,
+   *  which says where the pointer really is: Live reads the event's point); `end` stops listening. */
+  const grace = useRef<{ left: boolean; end(): void } | null>(null);
+  useEffect(() => () => grace.current?.end(), []);
+  const leave = (e: PointerEvent) => {
+    if (hover) hover.onLeave();
+    else props.onLeave?.(e);
+  };
   const setBig = (v: boolean) => {
-    const h = !v && big && pointerOn.current ? ref.current?.getBoundingClientRect().height : undefined;
-    setHold(h ? Math.round(h) : null);
+    if (!v && big && goesWithPointer && pointerOn.current && !grace.current) {
+      const onMove = (e: PointerEvent) => {
+        const g = grace.current;
+        if (!g) return;
+        g.end();
+        const r = ref.current?.getBoundingClientRect();
+        const on = !!r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+        if (g.left && !on) leave(e);
+      };
+      document.addEventListener('pointermove', onMove, true);
+      grace.current = {
+        left: false,
+        end: () => {
+          document.removeEventListener('pointermove', onMove, true);
+          grace.current = null;
+        },
+      };
+    }
     setBigNow(v);
   };
 
@@ -479,10 +506,7 @@ export function Popover(props: PopoverProps) {
     if (!el) return;
     const at = `${anchor.x},${anchor.y},${anchor.w},${anchor.h}`;
     const moved = placedAt.current !== '' && placedAt.current !== at;
-    if (moved) {
-      keptSide.current = null;
-      setHold(null);
-    }
+    if (moved) keptSide.current = null;
     placedAt.current = at;
     // The picture grew where the box is: it stays on that side.
     if (big && !moved && !keptSide.current && place) keptSide.current = place.p.side;
@@ -503,11 +527,8 @@ export function Popover(props: PopoverProps) {
         p = props.offRow ? placeOffRow(anchor, whole, viewport) : placePopover(anchor, size, viewport);
       }
       const arrow = arrowOffset(anchor, p, { w: size.w, h: Math.min(p.maxH ?? size.h, size.h) });
-      const room = p.maxH ?? viewport.h - 16;
       setPlace((prev) =>
-        prev && prev.p.x === p.x && prev.p.y === p.y && prev.p.side === p.side && prev.p.maxH === p.maxH && prev.arrow === arrow && prev.room === room
-          ? prev
-          : { p, arrow, room },
+        prev && prev.p.x === p.x && prev.p.y === p.y && prev.p.side === p.side && prev.p.maxH === p.maxH && prev.arrow === arrow ? prev : { p, arrow },
       );
     };
     measure();
@@ -867,8 +888,6 @@ export function Popover(props: PopoverProps) {
         top: `${place.p.y}px`,
         '--arrow': `${place.arrow}px`,
         ...(place.p.maxH === undefined ? {} : { 'max-height': `${place.p.maxH}px` }),
-        // The height held after a shrink, never past the room the box has (a min-height wins over a max-height).
-        ...(hold === null ? {} : { 'min-height': `${Math.min(hold, place.room)}px` }),
       }
     : {};
   return (
@@ -878,6 +897,7 @@ export function Popover(props: PopoverProps) {
       id={hover?.id}
       onPointerEnter={() => {
         pointerOn.current = true;
+        if (grace.current) grace.current.left = false; // back on the box: no leave to count
         if (hover) hover.onEnter();
         else props.onEnter?.();
       }}
@@ -886,9 +906,11 @@ export function Popover(props: PopoverProps) {
       }}
       onPointerLeave={(e) => {
         pointerOn.current = false;
-        setHold(null);
-        if (hover) hover.onLeave();
-        else props.onLeave?.(e);
+        if (grace.current) {
+          grace.current.left = true; // the shrink took the box from under the pointer: it counts once the pointer moves
+          return;
+        }
+        leave(e);
       }}
       onClick={
         hover

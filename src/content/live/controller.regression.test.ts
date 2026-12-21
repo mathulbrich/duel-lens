@@ -975,3 +975,302 @@ describe('a check that restarts on a third card needs that card read twice', () 
     expect(s.sightings().map((x) => x.cardId)).not.toContain(THIRD.id);
   });
 });
+
+describe('the UK Open stamps (overframe2-livefix.md): a paused picture gets the pointer\'s closer look, agreeing unsure reads settle as "Not sure", empty reads give up fast', () => {
+  /** A card Light's whole-frame look misses (105 px in a 1080p frame): only the closer look around the pointer finds it. */
+  const SMALL = card(300, 300, 90, 126);
+  /** How long a "reading" box of an unreadable card lives on a paused Light video, pointer on it: the detection's read,
+   *  the pull's second read HOVER.gapMs later, then the rate's third and fourth (the cycle's cost over activeLoad 0.25,
+   *  2 s at least). Measured 2026-12-21; the 1 s computer's cost is the detection plus its read. */
+  const GONE_SLOW = 21000, GONE_MID = 8900;
+  const onSmall = (r: Rig) => r.live.pointer((300 / 1280) * 960, (300 / 720) * 540);
+  /** `ms` of a paused video, 10 ms at a time, until `done`: how long it took (fails when it never happened). */
+  async function untilStill(r: Rig, ms: number, done: () => boolean): Promise<number> {
+    for (let d = 0; d < ms; d += 10) {
+      if (done()) return d;
+      await wait(r, 10);
+    }
+    expect(done(), `not within ${ms} ms`).toBe(true);
+    return ms;
+  }
+  const looks = (r: Rig) => r.sent.filter((m) => m.type === 'live-detect').map((m) => (m as unknown as { look?: boolean }).look);
+
+  it('F1: a paused video, the pointer resting on a spot where no card is known: searched once more with the closer look there, and the card only that look finds shows its box within 1 s (today: never)', async () => {
+    const r = makeRig();
+    r.state.paused = true;
+    r.boxes.current = [];
+    r.boxes.byLook = [SMALL];
+    r.reads.next = () => recognized(ASH);
+    await r.live.start({ effort: 'light', showLabel: true });
+    await wait(r, 50); // the still frame's search: no pointer, nothing found
+    expect(looks(r)).toEqual([false]);
+    expect(r.views.at(-1)!.cards).toEqual([]);
+    clockTo(r, 5000);
+    onSmall(r);
+    const tookMs = await untilStill(r, 1000, () => r.views.at(-1)!.cards.length > 0);
+    expect(tookMs).toBeLessThanOrEqual(1000);
+    expect(looks(r)).toEqual([false, true]);
+    expect((r.sent.filter((m) => m.type === 'live-detect').at(-1) as unknown as { pointer: { x: number; y: number } }).pointer).toEqual({ x: 300 / 1280, y: 300 / 720 });
+    expect(r.views.at(-1)!.cards[0]).toMatchObject({ cardId: ASH.id, box: normOf(SMALL) });
+    await wait(r, 1000); // the pointer rests on: the card is read again and listed, no further search
+    expect(r.views.at(-1)!.cards[0]).toMatchObject({ state: 'promoted', cardId: ASH.id });
+    expect(looks(r)).toEqual([false, true]);
+  });
+
+  it('F1: the closer look on a paused video is asked once per rest spot: not again while the pointer stays near, again on another spot, and not at all while the pointer only passes', async () => {
+    const r = makeRig();
+    r.state.paused = true;
+    r.boxes.current = [];
+    await r.live.start({ effort: 'light', showLabel: true });
+    await wait(r, 50);
+    expect(looks(r)).toEqual([false]);
+    clockTo(r, 5000);
+    r.live.pointer(5, 5); // an empty spot
+    await wait(r, 1000);
+    expect(looks(r)).toEqual([false, true]);
+    r.live.pointer(8, 8); // a wiggle on the same spot (under HOVER.near)
+    await wait(r, 3000);
+    expect(looks(r)).toEqual([false, true]);
+    r.live.pointer(400, 100); // another empty spot
+    await wait(r, 100); // passing: gone before it rests HOVER.gapMs
+    r.live.pointer(600, 300);
+    await wait(r, 100);
+    r.live.pointer(800, 400);
+    expect(looks(r)).toEqual([false, true]);
+    await wait(r, 1000); // rests there
+    expect(looks(r)).toEqual([false, true, true]);
+    expect(r.count('live-detect')).toBe(3);
+  });
+
+  it('F2: reads 0.65 and 0.66 of one card under the sure line: the box shows "Not sure" from the second read, through the vote\'s four reads and after it ends; mixed cards: four reads, then no box', async () => {
+    const r = makeRig();
+    const scores = [0.65, 0.66, 0.65, 0.66];
+    let i = 0;
+    r.reads.next = () => recognized(ASH, false, scores[i++ % 4]);
+    await r.live.start(OPTS);
+    const named: boolean[] = [];
+    for (let t = 0; t <= 5000; t += 500) {
+      await at(r, t);
+      named.push(r.views.at(-1)!.cards[0]?.unsure === true);
+    }
+    expect(r.count('recognize')).toBe(4); // 0.10.2's vote: read on to VOTE.readLimit (a playing picture may yet read sure)
+    expect(named).toEqual([false, ...new Array(10).fill(true)]); // "Not sure" from the second read on, never gone
+    expect(r.views.at(-1)!.cards[0]).toMatchObject({ cardId: ASH.id, unsure: true, score: 0.66 });
+    expect(r.sightings()).toEqual([]);
+  });
+
+  it('F2: unsure reads of two cards in turn (0.65 and 0.66): four reads, then no box, as before', async () => {
+    const m = makeRig();
+    let j = 0;
+    m.reads.next = () => recognized(j++ % 2 ? OTHER : ASH, false, j % 2 ? 0.65 : 0.66);
+    await m.live.start(OPTS);
+    for (let t = 0; t <= 5000; t += 500) await at(m, t);
+    expect(m.count('recognize')).toBe(4);
+    expect(m.views.at(-1)!.cards).toEqual([]);
+  });
+
+  for (const [name, detectMs, readMs, goneMs] of [
+    ['a low-end computer (1 s detections and reads)', 1000, 1000, GONE_SLOW],
+    ['a mid computer (300 ms)', 300, 300, GONE_MID],
+  ] as const) {
+    it(`F3: Light, ${name}, a paused video, the pointer on a card no read can name: its "reading" box leaves after VOTE.readLimit reads of the still frame (${goneMs} ms; 0.10.3's 12 "moving" reads took 15 s on the user's frame)`, async () => {
+      const s = makeSim();
+      s.boxes.current = [A];
+      s.reads.next = () => nothing();
+      s.state.paused = true;
+      s.engine.detectMs = detectMs;
+      s.engine.readMs = readMs;
+      s.pointAt(A);
+      await s.live.start({ effort: 'light', showLabel: true });
+      let shownAt: number | null = null;
+      let goneAt: number | null = null;
+      await s.run(40_000, (t) => {
+        const n = s.views.at(-1)?.cards.length ?? 0;
+        if (shownAt === null && n > 0) shownAt = t;
+        if (shownAt !== null && goneAt === null && n === 0) goneAt = t;
+      });
+      expect(shownAt, 'the box never showed').not.toBeNull();
+      expect(goneAt, 'the box never left').not.toBeNull();
+      expect(goneAt! - shownAt!).toBe(goneMs);
+      expect(readsOf(s, aUrl).length).toBe(4); // VOTE.readLimit empty reads of the still frame, none "moving" (0.10.3: 12)
+    });
+  }
+});
+
+describe('fix round 1 of the UK Open fixes (overframe2-livefix.md §8): the paused look is additive, keyed to the frame, and leaves the rate\'s reads alone', () => {
+  const SMALL_A = card(300, 300, 90, 126);
+  const SMALL_B = card(900, 500, 90, 126);
+  const point = (r: Rig, c: { cx: number; cy: number }) => r.live.pointer((c.cx / 1280) * 960, (c.cy / 720) * 540);
+  const looks = (r: Rig) => r.sent.filter((m) => m.type === 'live-detect').map((m) => (m as unknown as { look?: boolean }).look);
+  /** A paused Light video whose whole-frame look finds nothing; the first still cycle is done. */
+  async function pausedEmpty(byLook: ReturnType<typeof card>[]) {
+    const r = makeRig();
+    r.state.paused = true;
+    r.boxes.current = [];
+    r.boxes.byLook = byLook;
+    r.reads.next = () => recognized(ASH);
+    await r.live.start({ effort: 'light', showLabel: true });
+    await wait(r, 50);
+    expect(r.count('live-detect')).toBe(1);
+    return r;
+  }
+
+  it('1: two cards only the look finds, at spot A then spot B of one paused frame: both boxes stay (the look at B does not count A as missed)', async () => {
+    const r = await pausedEmpty([SMALL_A, SMALL_B]);
+    clockTo(r, 5000);
+    point(r, SMALL_A);
+    await wait(r, 1000);
+    expect(r.views.at(-1)!.cards.map((c) => c.box)).toEqual([normOf(SMALL_A)]);
+    point(r, SMALL_B);
+    await wait(r, 1000);
+    expect(r.views.at(-1)!.cards.map((c) => c.box)).toEqual([normOf(SMALL_A), normOf(SMALL_B)]);
+    expect(r.views.at(-1)!.cards.every((c) => c.state === 'promoted' && c.cardId === ASH.id)).toBe(true);
+    point(r, { cx: 100, cy: 100 }); // a third, empty spot: its look finds nothing new, and drops nothing
+    await wait(r, 1000);
+    point(r, { cx: 1200, cy: 650 });
+    await wait(r, 1000);
+    expect(r.count('live-detect')).toBe(5);
+    expect(r.views.at(-1)!.cards.map((c) => c.box)).toEqual([normOf(SMALL_A), normOf(SMALL_B)]);
+  });
+
+  it('2: a spot looked at on one paused frame is looked at again on the next paused frame (a short play, no cut), within HOVER.lookEmptyMs', async () => {
+    const r = await pausedEmpty([]);
+    clockTo(r, 5000);
+    point(r, SMALL_A);
+    await wait(r, 1000);
+    expect(looks(r)).toEqual([false, true]); // nothing there on this frame
+    r.state.paused = false; // plays 2 s: the card comes to lie there
+    r.video.dispatchEvent(new Event('play'));
+    for (let t = 6000; t <= 8000; t += 250) await at(r, t);
+    r.boxes.byLook = [SMALL_A];
+    r.state.paused = true;
+    r.state.currentTime = 18;
+    r.video.dispatchEvent(new Event('pause'));
+    await wait(r, 1000);
+    expect(looks(r).at(-1)).toBe(true);
+    expect(r.views.at(-1)!.cards.map((c) => c.box)).toEqual([normOf(SMALL_A)]);
+  });
+
+  it('3: the pointer moving over empty parts of the still frame never postpones the reads the rate has pending: the second read of a card comes at its time, and no look is spent', async () => {
+    const r = makeRig();
+    r.state.paused = true;
+    r.reads.next = () => recognized(ASH, false); // IN_ZONE_20: read once with the detection, unsure; its second read is due at the rate's wait
+    await r.live.start({ effort: 'light', showLabel: true });
+    await wait(r, 50);
+    expect(r.count('recognize')).toBe(1);
+    const spots = [{ cx: 100, cy: 100 }, { cx: 1200, cy: 100 }, { cx: 100, cy: 650 }, { cx: 1200, cy: 650 }];
+    let secondAt: number | null = null;
+    for (let t = 100; t <= 6000; t += 100) {
+      point(r, spots[(t / 100) % 4]); // never resting HOVER.gapMs anywhere
+      await wait(r, 100);
+      if (secondAt === null && r.count('recognize') >= 2) secondAt = t;
+    }
+    expect(secondAt, 'the second read never came').not.toBeNull();
+    expect(secondAt!).toBeLessThanOrEqual(2200); // Light's minimum wait is 2000 ms
+    expect(r.count('live-detect')).toBe(1); // no look: the pointer never rested
+  });
+
+  it('4: a spot looked at with nothing found is not looked at again on the same paused frame, however long the pointer jitters there; another spot is', async () => {
+    const r = await pausedEmpty([]);
+    clockTo(r, 5000);
+    point(r, SMALL_A);
+    await wait(r, 1000);
+    expect(r.count('live-detect')).toBe(2);
+    await wait(r, 11_000); // past HOVER.lookEmptyMs
+    r.live.pointer((300 / 1280) * 960 + 2, (300 / 720) * 540 + 2);
+    await wait(r, 1000);
+    expect(r.count('live-detect')).toBe(2);
+    point(r, SMALL_B);
+    await wait(r, 1000);
+    expect(r.count('live-detect')).toBe(3);
+  });
+});
+
+describe('a hand of 4 cards whose first reads come back empty: all four are listed, as 0.10.3 lists them (overframe2-regression.md, the user\'s GoAep09CfEY at 9:25)', () => {
+  // The pinned form of the bisect's rig (overframe2-regression-hand4.scratch.test.ts beside the report). Four face-up
+  // cards along the bottom of the frame (widths 100/104/108/112: the crops tell them apart); `e0123`: card 1 reads sure
+  // at once, card 2 after one empty read, card 3 after two, card 4 after three; `e2222`: every card after two empty
+  // reads (a hand card under the suggestion floor on its first crops, sure on a later one). The pointer rests 3 s on
+  // each card in turn after a 30-px approach step, 0.8 s off the hand between cards, then 10 s idle.
+  const HAND = [
+    { who: ASH, box: card(460, 630, 100, 140), zone: 26 },
+    { who: OTHER, box: card(590, 630, 104, 140), zone: 27 },
+    { who: { id: 3, imageId: 3 }, box: card(720, 630, 108, 140), zone: 28 },
+    { who: { id: 4, imageId: 4 }, box: card(850, 630, 112, 140), zone: 29 },
+  ];
+  const px = (b: { cx: number; cy: number }) => [(b.cx / 1280) * 960, (b.cy / 720) * 540] as const;
+  /** Which hand card the last recognize sent is of (the crop's width: each card has its own). */
+  function whichCard(r: Rig): number {
+    const w = Number(/FAKE-(\d+)x/.exec(JSON.stringify(r.sent.at(-1) ?? {}))?.[1] ?? 0);
+    let best = 0;
+    let d = Infinity;
+    HAND.forEach((c, i) => {
+      const e = Math.abs(w - c.box.w * 1.08);
+      if (e < d) { d = e; best = i; }
+    });
+    return best;
+  }
+  type Scenario = 'paused-after-moving-hand' | 'paused-quiet' | 'playing-static' | 'playing-moving';
+  const PATTERNS: Record<string, number[]> = { e0123: [0, 1, 2, 3], e2222: [2, 2, 2, 2] };
+  async function hand4(name: Scenario, effort: 'light' | 'balanced', patName: string) {
+    const empties = PATTERNS[patName];
+    const r = makeRig();
+    r.boxes.current = HAND.map((c) => c.box);
+    const reads = [0, 0, 0, 0];
+    r.reads.next = () => {
+      const i = whichCard(r);
+      reads[i]++;
+      return reads[i] <= empties[i] ? nothing() : recognized(HAND[i].who, true, 0.82);
+    };
+    const moving = name === 'paused-after-moving-hand' || name === 'playing-moving';
+    let n = 0;
+    const hand = () => { n++; for (const c of HAND) r.scene[c.zone] = n % 2 ? 0 : 150; };
+    await r.live.start({ effort, showLabel: true });
+    const restMs = 3000;
+    if (name.startsWith('paused')) {
+      for (let t = 0; t <= 2000; t += 250) { if (moving) hand(); await at(r, t); } // plays 2 s, then the pause
+      r.state.currentTime = 565;
+      r.state.paused = true;
+      r.video.dispatchEvent(new Event('pause'));
+      await wait(r, 1500);
+      for (const c of HAND) {
+        const [x, y] = px(c.box);
+        r.live.pointer(x - 30, y - 30);
+        await wait(r, 100);
+        r.live.pointer(x, y);
+        await wait(r, restMs);
+        r.live.pointer(480, 536); // off the hand between cards
+        await wait(r, 800);
+      }
+      await wait(r, 10_000);
+    } else {
+      let next = 0;
+      let restUntil = -1;
+      for (let t = 0; t <= 30_000; t += 250) {
+        if (moving) hand();
+        if (t >= 3000 && t >= restUntil && next < HAND.length) {
+          const [x, y] = px(HAND[next].box);
+          r.live.pointer(x - 30, y - 30);
+          clockTo(r, t + 50);
+          r.live.pointer(x, y);
+          restUntil = t + restMs + 800;
+          next++;
+        } else if (t >= 3000 && t >= restUntil - 800 && t < restUntil) r.live.pointer(480, 536);
+        await at(r, t);
+      }
+    }
+    const listed = r.sightings().map((x) => x.cardId).sort();
+    return { listed, reads };
+  }
+  for (const name of ['paused-after-moving-hand', 'paused-quiet', 'playing-static', 'playing-moving'] as Scenario[]) {
+    for (const effort of ['light', 'balanced'] as const) {
+      for (const pat of Object.keys(PATTERNS)) {
+        it(`${name}, ${effort}, ${pat}: all four listed`, async () => {
+          const { listed, reads } = await hand4(name, effort, pat);
+          expect(listed, `reads ${reads.join('/')}`).toEqual([ASH.id, OTHER.id, 3, 4].sort());
+          expect(Math.max(...reads)).toBeLessThanOrEqual(6); // 0.10.3: 2-6 reads a card
+        });
+      }
+    }
+  }
+});

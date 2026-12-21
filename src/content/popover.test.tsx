@@ -125,6 +125,66 @@ describe('Popover: the bigger picture', () => {
     expect(document.querySelector('.dv-big')!.closest('[inert]')).toBeNull();
     expect(document.querySelector('.ov-top .x')!.closest('[inert]')).toBeNull();
   });
+
+  // The user's report (0.11.0): a click on the bigger picture shrank it, but the pinned box kept its big height, with
+  // empty room under the card's text. The pinned box does not go when the pointer leaves it, so there is nothing to
+  // hold it tall for: it shrinks back at once, with the pointer still on it.
+  it('a pinned box shrinks back to its size as soon as the picture shrinks, the pointer still on it', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 420, bottom: 498, width: 420, height: 498, toJSON: () => ({}) } as DOMRect);
+    big();
+    const box = document.querySelector<HTMLElement>('.pop')!;
+    fireEvent.pointerEnter(box);
+    fireEvent.pointerMove(document.querySelector('.dv-big')!);
+    fireEvent.click(document.querySelector('.dv-big')!);
+    expect(document.querySelector('.dv.big')).toBeNull();
+    expect(document.querySelector('.dv-big')).toBeNull();
+    expect(box.style.minHeight).toBe('');
+  });
+
+  // The hover box (app.tsx) goes once the pointer is on neither it nor its card (its onLeave starts the hide timer).
+  // The user's retest: a held height counts as the bug there too. The box shrinks back at once; the pointerleave the
+  // shrink itself causes (the box went from under a still pointer) is not a leave: it is ignored until the pointer
+  // really moves, and then the usual rule applies (live/card-box.test.tsx has Live's box).
+  function hoverBox() {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 420, bottom: 498, width: 420, height: 498, toJSON: () => ({}) } as DOMRect);
+    const hover = { id: 'hover-box', onEnter: vi.fn(), onLeave: vi.fn(), onPick: vi.fn() };
+    setup(confident(), { images: { [ASH.imageIds[0]]: 'data:image/jpeg;base64,MAIN' }, hover });
+    const box = document.querySelector<HTMLElement>('.pop')!;
+    fireEvent.pointerEnter(box);
+    fireEvent.click(screen.getByRole('button', { name: 'Show the picture bigger' }));
+    expect(document.querySelector('.dv.big')).not.toBeNull();
+    fireEvent.pointerMove(document.querySelector('.dv-big')!);
+    fireEvent.click(document.querySelector('.dv-big')!);
+    expect(document.querySelector('.dv.big')).toBeNull();
+    return { box, hover };
+  }
+
+  it('a hover box shrinks back to its size as soon as the picture shrinks: no height held', () => {
+    const { box } = hoverBox();
+    expect(box.style.minHeight).toBe('');
+  });
+
+  it('a hover box ignores the pointerleave the shrink causes, until the pointer really moves', () => {
+    const { box, hover } = hoverBox();
+    fireEvent.pointerLeave(box);
+    expect(hover.onLeave).not.toHaveBeenCalled();
+    // The pointer moves, and it is off the box (0,0 - 420,498): the leave counts now, and the hide timer starts.
+    fireEvent.pointerMove(document.body, { clientX: 900, clientY: 900 });
+    expect(hover.onLeave).toHaveBeenCalledTimes(1);
+    // From here on, the usual rule: a leave is a leave.
+    fireEvent.pointerEnter(box);
+    fireEvent.pointerLeave(box);
+    expect(hover.onLeave).toHaveBeenCalledTimes(2);
+  });
+
+  it('a hover box the pointer moves back onto after the shrink never leaves', () => {
+    const { box, hover } = hoverBox();
+    fireEvent.pointerLeave(box);
+    fireEvent.pointerEnter(box);
+    fireEvent.pointerMove(box, { clientX: 100, clientY: 100 });
+    expect(hover.onLeave).not.toHaveBeenCalled();
+    expect(hover.onEnter).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('Popover: a box that still scrolls', () => {

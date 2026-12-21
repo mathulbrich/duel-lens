@@ -270,9 +270,11 @@ describe('LiveCardBox: the bigger picture keeps the box where it is', () => {
     expect(scroller.scrollTop).toBe(0);
   });
 
-  // A click on the bigger picture shrinks it: the box keeps its height while the pointer is still on it, so it never
-  // shrinks from under the pointer (which would let a hover box go); the pointer leaving it lets it shrink.
-  it('stays as tall while the pointer is on it after the picture shrinks, and shrinks once the pointer leaves', () => {
+  // A click on the bigger picture shrinks it: the box shrinks back at once (the user's retest: a height held until the
+  // pointer left counted as the bug). The box may go from under a still pointer; the pointerleave that causes is not
+  // the pointer leaving (which would start Live's hide timer): it is ignored until the pointer really moves, and then
+  // the usual rule applies: off the box, the leave counts.
+  it('shrinks back at once when the picture shrinks, and the pointerleave the shrink causes does not count', () => {
     const restore = layout(200, 498);
     try {
       const card = { x: 300, y: 230, w: 105, h: 150 };
@@ -286,14 +288,13 @@ describe('LiveCardBox: the bigger picture keeps the box where it is', () => {
       fireEvent.click(document.querySelector('.dv-big')!);
       relayout();
       expect(document.querySelector('.dv.big')).toBeNull();
-      expect(box.style.minHeight).toBe('210px');
-      expect(box.dataset.side).toBe('above');
-      expect(box.style.top).toBe('8px');
-      fireEvent.pointerLeave(box);
-      relayout();
       expect(box.style.minHeight).toBe('');
+      expect(box.dataset.side).toBe('above');
+      expect(box.style.top).toBe('18px'); // 230 - 12 - 200: by its card again, at once
+      fireEvent.pointerLeave(box); // the shrunk box went from under the still pointer
+      expect(onLeave).not.toHaveBeenCalled();
+      fireEvent.pointerMove(document.body, { clientX: 900, clientY: 900 }); // a real move, off the box
       expect(onLeave).toHaveBeenCalledTimes(1);
-      expect(box.style.top).toBe('18px'); // 230 - 12 - 200: by its card again
     } finally {
       restore();
     }
@@ -325,34 +326,6 @@ describe('LiveCardBox: the bigger picture keeps the box where it is', () => {
       expect(box.dataset.side).toBe('above');
       expect(box.style.maxHeight).toBe('380px');
     } finally {
-      restore();
-    }
-  });
-
-  // The review: the height held after a shrink is never more than the box's room. The window shrinks under a held box
-  // below its card: 298 px of room, then 180; the box would run past its room (min-height wins over max-height).
-  it('the height held after a shrink is cut to the room left when the window shrinks', () => {
-    const restore = layout(250, 498);
-    const win = window as unknown as { innerHeight: number | null };
-    try {
-      const card = { x: 400, y: 300, w: 230, h: 150 }; // 298 px below it
-      const { container } = open({ anchor: card, images: IMG });
-      const box = container.querySelector<HTMLElement>('.pop')!;
-      fireEvent.pointerEnter(box);
-      fireEvent.click(screen.getByRole('button', { name: 'Show the picture bigger' }));
-      relayout();
-      fireEvent.click(document.querySelector('.dv-big')!);
-      relayout();
-      expect(box.dataset.side).toBe('below');
-      expect(box.getBoundingClientRect().height).toBe(298); // held
-      win.innerHeight = 650; // 180 px below the card now
-      relayout();
-      relayout();
-      expect(box.dataset.side).toBe('below');
-      expect(box.getBoundingClientRect().height).toBeLessThanOrEqual(180);
-      expect(parseFloat(box.style.top) + box.getBoundingClientRect().height).toBeLessThanOrEqual(650 - 8);
-    } finally {
-      win.innerHeight = null;
       restore();
     }
   });

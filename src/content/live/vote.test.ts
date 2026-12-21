@@ -40,12 +40,23 @@ describe("settle", () => {
     expect(settle([wrongMoving, wrongMoving, emptyMoving, wrongMoving]).state).toBe("voting"); // 3 tries so far
     expect(settle([wrongMoving, wrongMoving, emptyMoving, wrongMoving, wrongMoving]).state).toBe("rejected"); // an answer is a try
   });
-  it("two equal unsure reads (same card, same score) end the vote: the picture there did not change", () => {
+  it("two equal unsure reads (same card, same score) end the vote: the picture there did not change; to different scores they read on, and a sure read later lists the card", () => {
     const u = (score?: number, cardId = 1): Read => ({ cardId, imageId: cardId, confident: false, ...(score === undefined ? {} : { score }) });
     expect(settle([u(0.7), u(0.7)]).state).toBe("rejected");
     expect(settle([u(0.7), u(0.72)]).state).toBe("voting"); // the picture moved: read on
+    expect(settle([u(0.65), u(0.66)]).state).toBe("voting"); // the UK Open's Borrelend Dragon at Light: shown as "Not sure", read on (0.10.2's value)
     expect(settle([u(0.7, 1), u(0.7, 2)]).state).toBe("voting");
     expect(settle([u(), u()]).state).toBe("voting"); // no score (a moving zone): nothing says it is the same picture
+    expect(settle([u(0.65), u(0.66), c(1), c(1)])).toMatchObject({ state: "promoted", cardId: 1 }); // sure reads later list it
+    expect(settle([u(0.65, 2), u(0.66, 2), { ...c(1), score: 0.9 }])).toMatchObject({ state: "promoted", cardId: 1 });
+  });
+  it("two or three empty reads in a row do not end the vote: a hand card can read empty on its first crops and sure on the third or fourth (0.10.3's value, overframe2-regression.md)", () => {
+    const empty = n();
+    expect(settle([empty, empty]).state).toBe("voting");
+    expect(settle([empty, empty, empty]).state).toBe("voting");
+    expect(settle([empty, empty, c(1), c(1)])).toMatchObject({ state: "promoted", cardId: 1 });
+    expect(settle([empty, empty, empty, c(1)]).state).toBe("voting"); // one sure read: the fourth is no give-up (readSure)
+    expect(settle([empty, empty, empty, empty]).state).toBe("rejected"); // VOTE.readLimit
   });
   it("one very clear read promotes at once; a clear read beside another card's confident read does not", () => {
     expect(settle([{ ...c(5), score: VOTE.clear }])).toMatchObject({ state: "promoted", cardId: 5 });

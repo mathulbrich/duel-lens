@@ -172,7 +172,9 @@ export interface Rig {
   clock: { t: number };
   /** How long each detect and each recognize takes on that clock, ms. */
   cost: { ms: number };
-  boxes: { current: DetectedCardBox[] };
+  /** `current`: the cards every detection finds; `byLook`: cards too small for the whole frame's look, found only by a
+   *  detection that carries `look` with the pointer on them (offscreen/handler.ts's closer look). */
+  boxes: { current: DetectedCardBox[]; byLook: DetectedCardBox[] };
   reads: { next: () => RecognizeResponse };
   /** While set, a detection's answer waits for it. */
   detect: { hold: Promise<void> | null };
@@ -189,9 +191,18 @@ export function rig(create: CreateLive): Rig {
   const scene = new Array<number>(32).fill(50);
   const clock = { t: 0 };
   const cost = { ms: 0 };
-  const boxes = { current: [IN_ZONE_20] };
+  const boxes: Rig['boxes'] = { current: [IN_ZONE_20], byLook: [] };
   const reads = { next: () => recognized(ASH) };
   const detect: Rig['detect'] = { hold: null };
+  /** The cards a detection finds: `byLook` ones only with the closer look, the pointer on them. */
+  const foundBy = (msg: { [k: string]: unknown }) => {
+    const p = msg.pointer as { x: number; y: number } | null | undefined;
+    const under = (b: DetectedCardBox) => {
+      const n = normOf(b);
+      return !!p && p.x >= n.x && p.x <= n.x + n.w && p.y >= n.y && p.y <= n.y + n.h;
+    };
+    return [...boxes.current, ...(msg.look ? boxes.byLook.filter(under) : [])];
+  };
   const sent: Rig['sent'] = [];
   const listed = new Set<number>();
   const { v, frame } = fakeVideo(state, { get: () => state.currentTime, set: (x) => void (state.currentTime = x) });
@@ -205,7 +216,7 @@ export function rig(create: CreateLive): Rig {
       await detect.hold;
       clock.t += cost.ms;
       const t0 = clock.t - cost.ms; // the request's start: before the detection's cost
-      const found = boxes.current;
+      const found = foundBy(msg);
       const out = await analyze(msg, found, async (crop) => {
         sent.push({ type: 'recognize', crop });
         clock.t += cost.ms;

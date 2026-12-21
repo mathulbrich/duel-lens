@@ -35,10 +35,12 @@ export interface Track {
 }
 
 export interface Tracker {
-  /** Match `boxes` (native video px) to the tracks; returns the tracks matched or created by this call. */
+  /** Match `boxes` (native video px) to the tracks; returns the tracks matched or created by this call. `additive`: a
+   *  look at a part of the same still picture (controller.ts stillLooks), so a track it does not find is not missed. */
   update(
     boxes: DetectedCardBox[],
     video: { width: number; height: number },
+    additive?: boolean,
   ): Track[];
   /** Up to `readsPerCycle` tracks seen in the last detection, still voting and allowed by `may`: fewest reads, then largest. */
   toRead(may: (t: Track) => boolean): Track[];
@@ -78,7 +80,7 @@ export function createTracker(): Tracker {
   let nextId = 1;
 
   return {
-    update(boxes, video) {
+    update(boxes, video, additive = false) {
       const fresh = boxes
         .filter(
           (b) =>
@@ -109,9 +111,11 @@ export function createTracker(): Tracker {
         t.misses = 0;
         touched.push(t);
       }
-      tracks.forEach((t, ti) => {
-        if (!usedTracks.has(ti)) t.misses += 1;
-      });
+      if (!additive) {
+        tracks.forEach((t, ti) => {
+          if (!usedTracks.has(ti)) t.misses += 1;
+        });
+      }
       fresh.forEach((f, bi) => {
         if (usedBoxes.has(bi)) return;
         const t: Track = {

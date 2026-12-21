@@ -176,6 +176,13 @@ export function createLiveController(deps: LiveDeps): LiveController {
   let stillDetected = false;
   /** Reading a paused video's still frame: the status says watching until it is done. */
   let stillReading = false;
+  /** The pointer came to a spot of the still frame where no card is known: the next still cycle searches the picture
+   *  again, with the closer look there (stillLooks). On a playing video onFrame's refresh does this; a paused one
+   *  has no frames to do it on, and Light's look at the whole frame misses a small card (LIVE_EFFORTS detectSide). */
+  let stillLook = false;
+  /** The pointer's look on a still frame has its own timer (stillLookTick): the rate's pending reads (stillTimer) keep
+   *  their time while the pointer moves about. */
+  let lookTimer: ReturnType<typeof setTimeout> | null = null;
   /** Detections answered in this run: tells a still cycle that read nothing (off screen, no frame) from one that did. */
   let detections = 0;
   /** Where the pointer last was on the picture (0-1), and when it moved there (deps.now); null off the picture. */
@@ -191,8 +198,9 @@ export function createLiveController(deps: LiveDeps): LiveController {
   let reached: Visit | null = null;
   /** Where and when (rVFC time) the pointer last asked for a search. */
   let searchedAt: { x: number; y: number; at: number } | null = null;
-  /** The pointer's spot where a detection's closer look found nothing (HOVER.lookEmptyMs). */
-  let lookedAt: { x: number; y: number; at: number } | null = null;
+  /** The pointer's spot where a detection's closer look found nothing (HOVER.lookEmptyMs), and the video time of the
+   *  frame it looked at: on a paused video the mark holds for that frame alone, however long (lookedHere). */
+  let lookedAt: { x: number; y: number; at: number; media: number } | null = null;
   let dueAt = 0;
   let waitMs = 0;
   let first = true;
@@ -285,7 +293,10 @@ export function createLiveController(deps: LiveDeps): LiveController {
     r.video.cancelVideoFrameCallback(r.handle);
     if (stillTimer !== null) clearTimeout(stillTimer);
     stillTimer = null;
+    if (lookTimer !== null) clearTimeout(lookTimer);
+    lookTimer = null;
     stillReading = false;
+    stillLook = false;
     if (!quiet) report({ status: 'stopped', stopReason: reason, voting: 0 });
     view();
   }
@@ -510,9 +521,12 @@ export function createLiveController(deps: LiveDeps): LiveController {
 
   /** One detect cycle (`reason`) or read cycle (null): grab the frame, find the cards, read some (`pulled`: only the
    *  pointed one), report. */
-  async function cycle(r: Run, now: number, media: number, reason: ReturnType<typeof detectReason>, may: (t: Track) => boolean, pulled = false) {
+  async function cycle(r: Run, now: number, media: number, reason: ReturnType<typeof detectReason>, may: (t: Track) => boolean, pulled = false, additive = false) {
     const t0 = deps.now();
     const ep = epoch;
+    // A paused video's frame does not move: its reads are never "moving" (the gate's zones hold what moved before the
+    // pause), so an empty read of a still picture is a try at it and its vote ends on VOTE.readLimit reads, not 12.
+    const still = r.video.paused && !r.video.seeking;
     const grab = grabVideoFrame(r.video, { createCanvas: deps.createCanvas, view: win });
     if (!grab) return; // off screen: the next frame tries again
     try {
@@ -548,7 +562,7 @@ export function createLiveController(deps: LiveDeps): LiveController {
         const settled = tracker.tracks().filter((t) => t.state !== 'voting' && t.misses === 0 && t !== asked).map((t) => toFrameNorm(grab, frame, t.box));
         const pointer = pointedAt && toFrameNorm(grab, frame, pointedAt);
         const p = pointedAt;
-        const look = !!p && !(lookedAt && now - lookedAt.at < HOVER.lookEmptyMs && Math.abs(p.x - lookedAt.x) < HOVER.near && Math.abs(p.y - lookedAt.y) < HOVER.near);
+        const look = !!p && !lookedHere(now);
         const res = await deps
           // A slow computer reads one card with the detection (as its read cycles do, LIVE.readBudgetMs), a fast one up to readsPerCycle.
           .send({ type: 'live-analyze', dataUrl: frame.dataUrl, max: readCostMs > LIVE.readBudgetMs ? 1 : LIVE_EFFORTS[effort].readsPerCycle, budgetMs: LIVE.readBudgetMs, skip: settled, pointer, look, detectSide: LIVE_EFFORTS[effort].detectSide, ...speed })
@@ -570,10 +584,12 @@ export function createLiveController(deps: LiveDeps): LiveController {
         }
         if (res && !res.detection.error) {
           const native = toNativeBoxes(grab, frame, res.detection.boxes);
-          tracker.update(native, { width: grab.videoWidth, height: grab.videoHeight });
+          // `additive`: the pointer's look at a part of the still frame already searched (stillLooks): a card it finds
+          // joins the tracks, and the ones outside its part are not missed (they are still on the unchanged picture).
+          tracker.update(native, { width: grab.videoWidth, height: grab.videoHeight }, additive);
           readAgainWhereMoved();
           reach(); // a card this detection found under the pointer: its visit starts with these reads
-          if (look && p) lookedAt = trackAt(p) ? null : { ...p, at: now }; // the spot asked about, wherever the pointer is now
+          if (look && p) lookedAt = trackAt(p) ? null : { ...p, at: now, media }; // the spot asked about, wherever the pointer is now
           // The reads that came with the detection count now, each for the track that took its box.
           res.reads.forEach((result, i) => {
             if (!result) return;
@@ -582,7 +598,7 @@ export function createLiveController(deps: LiveDeps): LiveController {
             readInDetection.add(track); // the engine read it: it counts against the cycle's budget, whatever its vote
             if (track.state !== 'voting' && track !== asked) return; // a check asked for counts even if the pointer left
             let read = readOf({ result } as Parameters<typeof readOf>[0]); // readOf reads the result alone
-            if (!zones.quiet(track.box)) read = { cardId: read.cardId, imageId: read.imageId, confident: read.confident, moving: true };
+            if (!still && !zones.quiet(track.box)) read = { cardId: read.cardId, imageId: read.imageId, confident: read.confident, moving: true };
             // A check counts for the visit that asked for it alone (askedVisit); a vote's read, as in 0.10.2.
             if (track.state !== 'voting' ? askedVisit !== null && askedVisit === reached : reached?.track === track) reached!.reads++;
             if (__DUEL_LENS_E2E__) note({ at: Math.round(media * 100) / 100, kind: 'read', track: track.id, ms: Math.round(res.detection.ms), cardId: read.cardId, score: read.score, second: result.candidates[1]?.score, confident: read.confident, quiet: zones.quiet(track.box), box: track.box, crop: 'frame', error: result.error, path: `${result.best?.hypothesis ?? '-'}|${Object.entries(result.timings ?? {}).map(([k, v]) => `${k}:${Math.round(v as number)}`).join(',')}|${result.truncated ? 'cut' : ''}` });
@@ -602,7 +618,7 @@ export function createLiveController(deps: LiveDeps): LiveController {
         done.add(track);
         const r0 = deps.now();
         const check = track.state !== 'voting' ? (reached?.track === track ? reached : null) : undefined; // a check's visit
-        const sighting = await readTrack(grab, track, media, grabbedAt);
+        const sighting = await readTrack(grab, track, media, grabbedAt, still);
         if (run !== r || ep !== epoch) return;
         readCostMs = deps.now() - r0;
         // A check counts for the visit that asked for it alone; a vote's read, as in 0.10.2.
@@ -655,7 +671,10 @@ export function createLiveController(deps: LiveDeps): LiveController {
     stillTimer = null;
     const r = run;
     const all = () => true;
-    if (!r || !stillFrame(r) || (stillDetected && readList(all, false).length === 0)) {
+    // The pointer's look (stillLookTick): its spot still unknown and not looked at on this frame, the pointer at rest.
+    const look = stillLook && stillLooks() && deps.now() - pointerMovedAt >= HOVER.gapMs;
+    if (!r || !stillFrame(r) || (stillDetected && !look && readList(all, false).length === 0)) {
+      if (!r || !stillFrame(r)) stillLook = false;
       if (stillReading) {
         stillReading = false;
         announce();
@@ -666,6 +685,7 @@ export function createLiveController(deps: LiveDeps): LiveController {
       stillTimer = setTimeout(readStill, STILL_RETRY_MS); // a cycle from before the pause is finishing
       return;
     }
+    if (look) stillLook = false;
     if (!stillReading) {
       stillReading = true;
       announce();
@@ -675,7 +695,8 @@ export function createLiveController(deps: LiveDeps): LiveController {
     stillCycleAt = t0;
     const seen = detections;
     r.busy = true;
-    cycle(r, t0, r.video.currentTime, stillDetected ? null : 'refresh', all)
+    // A look is a search of the still frame already searched: additive (the cards found before stay).
+    cycle(r, t0, r.video.currentTime, stillDetected && !look ? null : 'refresh', all, false, look && stillDetected)
       .catch((e) => {
         console.error('Duel Lens: Live cycle failed', e);
         if (run === r) waitMs = rate.next(deps.now() - t0);
@@ -689,6 +710,42 @@ export function createLiveController(deps: LiveDeps): LiveController {
         stillDetected = true;
         stillTimer = setTimeout(readStill, stillPulls() ? stillPullWait() : waitMs);
       });
+  }
+
+  /** The look's timer (pointer): once the pointer has rested HOVER.gapMs on an unknown spot, a still cycle with the look
+   *  there, now (the rate's pending reads come with it) or as soon as the cycle in flight ends. */
+  function stillLookTick() {
+    lookTimer = null;
+    const r = run;
+    if (!r || !stillFrame(r) || !stillLooks()) return void (stillLook = false);
+    if (r.busy || !stillDetected) return void (lookTimer = setTimeout(stillLookTick, STILL_RETRY_MS));
+    if (stillTimer !== null) clearTimeout(stillTimer);
+    readStill();
+  }
+
+  /**
+   * The pointer rests on a spot of the still frame where no card is known, not looked at closer lately (HOVER.lookEmptyMs,
+   * HOVER.near): the next still cycle is a search with the closer look there, as a playing video's refresh would be
+   * (onFrame). The UK Open VOD at 1:04:24, paused at Light: a 105-px card the whole frame's look misses, under the
+   * pointer for 15 s and never found. Once per rest spot: a look that finds nothing marks the spot (lookedAt) for as
+   * long as the video stays on that frame; a new picture (a seek, a scene cut) clears the marks (lookAgainNow).
+   */
+  function stillLooks(): boolean {
+    return pointedAt !== null && !pointedTrack() && !lookedHere(deps.now());
+  }
+  /** When the pointer's look cycle may start: HOVER.gapMs after the pointer came to rest (a pass asks for nothing), and
+   *  paced as a pull of the playing loop is (the last cycle's cost plus a pull's own, HOVER.gapMs at least). */
+  const stillLookWait = () => Math.max(0, pointerMovedAt + HOVER.gapMs - deps.now(), stillCycleAt + Math.max(HOVER.gapMs, lastCostMs + (pulledCostMs || readCostMs)) - deps.now());
+
+  /** The pointer is near the spot where a detection's closer look found nothing: less than HOVER.lookEmptyMs ago on a
+   *  playing video; on a paused one, on this very frame (the picture cannot change under a paused video, and does
+   *  change when it plays on to another frame and pauses again, within lookEmptyMs or not). */
+  function lookedHere(now: number): boolean {
+    const l = lookedAt;
+    const p = pointedAt;
+    if (!l || !p || Math.abs(p.x - l.x) >= HOVER.near || Math.abs(p.y - l.y) >= HOVER.near) return false;
+    const v = run?.video;
+    return v?.paused ? l.media === v.currentTime : now - l.at < HOVER.lookEmptyMs;
   }
 
   /**
@@ -817,8 +874,9 @@ export function createLiveController(deps: LiveDeps): LiveController {
     return zones.movedSince(tr.box, tr.verifiedAt) && zones.quiet(tr.box);
   }
 
-  /** One recognize of a tracked card from its last box; the sighting when this read promotes it. */
-  async function readTrack(grab: VideoFrameGrab, track: Track, media: number, grabbedAt: number): Promise<LiveSighting | null> {
+  /** One recognize of a tracked card from its last box (`still`: of a paused video's frame, which never moves); the
+   *  sighting when this read promotes it. */
+  async function readTrack(grab: VideoFrameGrab, track: Track, media: number, grabbedAt: number, still: boolean): Promise<LiveSighting | null> {
     const visit = reached?.track === track ? reached : null; // the visit this read is for (a check counts for it alone)
     let read: Read;
     let sent: { dataUrl: string; width: number; height: number } | null = null;
@@ -837,8 +895,8 @@ export function createLiveController(deps: LiveDeps): LiveController {
         note({ at: Math.round(media * 100) / 100, kind: 'read', track: track.id, ms: Math.round(deps.now() - r0), cardId: read.cardId, score: read.score, second: res?.candidates[1]?.score, confident: read.confident, quiet: zones.quiet(track.box), box: track.box, crop: `${crop.width}x${crop.height}`, error: res?.error, path: `${res?.best?.hypothesis ?? '-'}|${Object.entries(res?.timings ?? {}).map(([k, v]) => `${k}:${Math.round(v as number)}`).join(',')}|${res?.countBadge ? 'badge' : ''}${res?.truncated ? 'cut' : ''}` });
       }
       // A card whose zones move (a hand, a card being swapped) is read when the pointer is on it: such a read never
-      // promotes alone, however clear; it needs a second one that agrees.
-      if (!zones.quiet(track.box)) read = { cardId: read.cardId, imageId: read.imageId, confident: read.confident, moving: true };
+      // promotes alone, however clear; it needs a second one that agrees. A still frame's reads never move.
+      if (!still && !zones.quiet(track.box)) read = { cardId: read.cardId, imageId: read.imageId, confident: read.confident, moving: true };
     } catch (e) {
       read = readOf({ error: e instanceof Error ? e.message : String(e) });
     }
@@ -947,6 +1005,7 @@ export function createLiveController(deps: LiveDeps): LiveController {
       cold = true;
       settleWaiting = false;
       pointedAt = searchedAt = lookedAt = null;
+      stillLook = false;
       pointerMovedAt = cycleAt = -Infinity;
       reached = null;
       lastCostMs = pulledCostMs = readCostMs = 0;
@@ -995,6 +1054,12 @@ export function createLiveController(deps: LiveDeps): LiveController {
         // A listed card on a still frame whose spot changed before the pause: its check, once the pointer rests there.
         if (stillTimer !== null) clearTimeout(stillTimer);
         stillTimer = setTimeout(readStill, Math.max(stillPullWait(), reached.at + HOVER.gapMs - deps.now()));
+      } else if (r && stillFrame(r) && stillLooks()) {
+        // A spot of the still frame where no card is known: searched with the closer look once the pointer rests there
+        // (its own timer: the rate's pending reads keep their time while the pointer moves).
+        stillLook = true;
+        if (lookTimer !== null) clearTimeout(lookTimer);
+        lookTimer = setTimeout(stillLookTick, stillLookWait());
       }
     },
     setScanOpen(open) {

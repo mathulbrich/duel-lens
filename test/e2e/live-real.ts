@@ -41,7 +41,7 @@ const browserName = (opt('--browser') ?? 'chrome') as 'chrome' | 'opera' | 'fire
 if (!['chrome', 'opera', 'firefox'].includes(browserName)) throw new Error(`--browser: chrome, opera or firefox, not ${browserName}`);
 const url = opt('--url');
 if (!url) throw new Error('--url <youtube url with t=> is required');
-const ALLOWED = new Set(['gYmgyzpjitM', 'Amj2Z7EuMaA', 'X0K_25CVXm8', 'Ud2FG43ZUbM']); // the user's: a 5-card hand (2026-11-06), YCS Lille 2024 day 2 and a Firefox test (2026-11-07)
+const ALLOWED = new Set(['gYmgyzpjitM', 'Amj2Z7EuMaA', 'X0K_25CVXm8', 'Ud2FG43ZUbM', 'aZ-gD7vXVz0', 'GoAep09CfEY']); // the user's: a 5-card hand (2026-11-06), YCS Lille 2024 day 2, a Firefox test (2026-11-07) and the UK Open VOD (overframe, 2026-12-20)
 {
   const u = new URL(url);
   if (!/(^|\.)youtube\.com$/.test(u.hostname) || u.pathname !== '/watch' || !ALLOWED.has(u.searchParams.get('v') ?? '')) {
@@ -58,7 +58,29 @@ const REST_SETS: Record<string, { name: string; fx: number; fy: number; expect: 
     [157, 327, 'Therion Discolosseum?', 'unsure'], [718, 343, 'Aromaseraphy Jasmine?', 'unsure'], [859, 340, 'Invocation - "Grail"?', 'unsure'],
     [572, 340, 'Xyz (black frame)', 'none'], [201, 483, 'Lonefire Blossom', 'sure'], [736, 499, 'Benghalancer the Resurgent', 'sure'],
   ].map(([zx, zy, name, expect]) => ({ name: name as string, expect: expect as string, fx: (205 + ((zx as number) * 595) / 1204 - 13) / 975, fy: (85 + ((zy as number) * 490) / 992 - 57) / 548 })),
+  // UK Open VOD (aZ-gD7vXVz0; overframe2-video.md): card centres from the 1920x1080 corners of
+  // data/debug/overframe-uk/real-overframe-uk.json; `expect` is the ledger's offline box read (v3b).
+  uk204: [[1111.5, 205.9, 'Light and Darkness Ritual (standard, inverted)', 'sure']].map(([x, y, name, expect]) => ({ name: name as string, expect: expect as string, fx: (x as number) / 1920, fy: (y as number) / 1080 })),
+  uk3864: [
+    [815.7, 536.5, 'Borrelend Dragon (EA, inverted)', 'sure'], [506.9, 381.1, 'Trisborrel Dragon (ctrl)', 'sure'],
+    [1273.3, 399, 'Rokket Synchron (ctrl)', 'sure'], [1418, 708.8, 'Ghost Ogre & Snow Rabbit (ctrl)', 'sure'],
+  ].map(([x, y, name, expect]) => ({ name: name as string, expect: expect as string, fx: (x as number) / 1920, fy: (y as number) / 1080 })),
+  // The user's regression report (overframe2-regression.md): GoAep09CfEY paused at 565, a hand of 4 cards at the bottom.
+  // --rest-points "fx,fy;fx,fy;..." overrides these points (the first run finds where the cards lie).
+  hand565: (process.env.REST_POINTS ?? '0.36,0.88;0.46,0.88;0.56,0.88;0.66,0.88').split(';').map((pt, i) => {
+    const [fx, fy] = pt.split(',').map(Number);
+    return { name: `hand card ${i + 1}`, expect: 'sure', fx, fy };
+  }),
 };
+/** --rest sets on a VOD: seek the paused player to this video time before the pointer rests (the url's t= only starts playback there). */
+const REST_SEEK: Record<string, number> = { uk204: 204, uk3864: 3866, hand565: 565 };
+/** --quality <label>: the YouTube quality asked of the player (default hd1080; large = 480p). */
+const QUALITY_H: Record<string, number> = { hd2160: 2160, hd1440: 1440, hd1080: 1080, hd720: 720, large: 480, medium: 360, small: 240 };
+const qualityLabel = opt('--quality') ?? 'hd1080';
+const qualityH = QUALITY_H[qualityLabel];
+if (!qualityH) throw new Error(`--quality: one of ${Object.keys(QUALITY_H).join(', ')}`);
+/** --scan-click: after the rests, Scan (the debug hook's startScan = Alt+Shift+Y) and click each rest card; the popover host's state is recorded. */
+const scanClick = flag('--scan-click');
 const restSet = opt('--rest') ? REST_SETS[opt('--rest') as string] : null;
 if (opt('--rest') && !restSet) throw new Error(`--rest: one of ${Object.keys(REST_SETS).join(', ')}`);
 const restS = Number(opt('--rest-s') ?? 6);
@@ -290,7 +312,7 @@ try {
       null,
     );
   const prep = `(() => { const v = document.querySelector('video.html5-main-video') || document.querySelector('video'); if (v) { v.muted = true; if (v.paused) v.play().catch(() => {}); } })()`;
-  const wantQuality = noQuality ? `0` : `(() => { const p = document.getElementById('movie_player'); try { if (p && p.setPlaybackQualityRange) p.setPlaybackQualityRange('hd1080'); if (p && p.setPlaybackQuality) p.setPlaybackQuality('hd1080'); } catch (e) {} })()`;
+  const wantQuality = noQuality ? `0` : `(() => { const p = document.getElementById('movie_player'); try { if (p && p.setPlaybackQualityRange) p.setPlaybackQualityRange(${JSON.stringify(qualityLabel)}, ${JSON.stringify(qualityLabel)}); if (p && p.setPlaybackQuality) p.setPlaybackQuality(${JSON.stringify(qualityLabel)}); } catch (e) {} })()`;
   let playing = false;
   for (let i = 0; i < 90 && !playing; i++) {
     await ev(prep, null);
@@ -310,7 +332,7 @@ try {
   // Give the quality a few seconds to come up (not during an ad: nothing is touched then).
   for (let i = 0; i < 15; i++) {
     const s = await state();
-    if (s && !s.ad && s.h >= 1080) break;
+    if (s && !s.ad && s.h >= qualityH && (qualityH >= 1080 || s.h <= qualityH)) break;
     await sleep(1000);
     if (s && !s.ad && i % 4 === 3) await ev(wantQuality, null);
   }
@@ -339,59 +361,6 @@ try {
       await call('toggleLive', tabId);
     }
   }
-  if (restSet) {
-    // The pointer rests on each card of a paused frame for restS: when the box shows (any state), and what it shows.
-    await ev('document.querySelector("video.html5-main-video").pause()', null);
-    await sleep(4000); // the first look at the still frame
-    const vr = await ev<{ x: number; y: number; w: number; h: number }>('(() => { const r = document.querySelector("video.html5-main-video").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()', { x: 0, y: 0, w: 0, h: 0 });
-    report.rest = [];
-    for (const c of restSet) {
-      const x = vr.x + c.fx * vr.w, y = vr.y + c.fy * vr.h;
-      await page.mouse.move(x - 40, y - 40);
-      await sleep(300);
-      await page.mouse.move(x, y, { steps: 3 });
-      const at = Date.now();
-      const seen: { ms: number; shows?: string; name?: string }[] = [];
-      let lastKey = '';
-      while (Date.now() - at < restS * 1000) {
-        const outs = ((await call('liveOutlines').catch(() => null)) as { shows?: string; name?: string }[] | null) ?? [];
-        const o = outs.find((q) => q.shows || q.name);
-        const key = o ? `${o.shows ?? ''}|${o.name ?? ''}` : '';
-        if (key !== lastKey) seen.push({ ms: Date.now() - at, shows: o?.shows, name: o?.name });
-        lastKey = key;
-        if (Date.now() - at > 1000) await page.mouse.move(x + ((Date.now() / 1000) % 2 > 1 ? 1 : 0), y); // a resting hand's jitter
-        await sleep(150);
-      }
-      const first = (f: (q: { shows?: string; name?: string }) => boolean) => seen.find((q) => (q.shows || q.name) && f(q))?.ms ?? null;
-      const row = { card: c.name, expect: c.expect, boxMs: first(() => true), unsureMs: first((q) => q.shows === 'unsure'), sureMs: first((q) => q.shows === 'sure' || (!q.shows && !!q.name)), last: seen.at(-1) ?? null, seen };
-      report.rest.push(row);
-      console.log(`rest ${c.name}: box ${row.boxMs} ms, unsure ${row.unsureMs}, sure ${row.sureMs}, last ${row.last?.shows ?? ''} ${row.last?.name ?? ''}`);
-    }
-  }
-  const T = () => (Date.now() - t0) / 1000;
-  const readLog = async (): Promise<Log | null> => {
-    try {
-      return (await call('liveLog')) as Log | null;
-    } catch (e) {
-      report.errors.push(`liveLog: ${e instanceof Error ? e.message : e}`);
-      return null;
-    }
-  };
-  const readOutlines = async (): Promise<Outline[]> => {
-    try {
-      return ((await call('liveOutlines')) as Outline[] | null) ?? [];
-    } catch {
-      return [];
-    }
-  };
-  const nameOf = async (ids: number[]): Promise<Record<number, string>> => {
-    try {
-      return (await call('cardNames', ids)) as Record<number, string>;
-    } catch {
-      return {};
-    }
-  };
-
   /**
    * The crop from the video's native frame: the video drawn to a canvas at videoWidth x videoHeight, the outline's viewport
    * rect mapped into video pixels through the picture's content box (object-fit: contain, as the extension does). Null when
@@ -411,6 +380,128 @@ try {
     );
     return res ? { png: Buffer.from(res.data.split(',')[1], 'base64'), w: res.w, h: res.h } : null;
   };
+  if (restSet) {
+    // The pointer rests on each card of a paused frame for restS: when the box shows (any state), and what it shows.
+    const seekT = opt('--seek') !== undefined ? Number(opt('--seek')) : REST_SEEK[opt('--rest') as string]; // --seek <s> overrides the preset's video time
+    if (seekT !== undefined) {
+      await ev(`(() => { const p = document.getElementById("movie_player"); p.seekTo(${seekT}, true); })()`, null);
+      for (let i = 0; i < 20; i++) {
+        const st = await state();
+        if (st && Math.abs(st.t - seekT) < 1.5 && st.ready >= 2) break;
+        await sleep(500);
+      }
+    }
+    // --rest-playing: the video keeps playing under the resting pointer (Live takes no new frame of a paused picture).
+    const restPlaying = flag('--rest-playing');
+    if (!restPlaying) await ev('document.querySelector("video.html5-main-video").pause()', null);
+    // Live warm: its log says watching/slow (models loaded) before the pointer rests; up to 30 s.
+    for (let i = 0; i < 60; i++) {
+      const lg = (await call('liveLog').catch(() => null)) as Log | null;
+      if (lg && ['watching', 'slow'].includes(lg.status)) break;
+      await sleep(500);
+    }
+    report.restLiveStatus = { log: await call('liveLog').catch(() => null), flags: await call('liveFlags').catch(() => null), stats: await call('liveStats').catch(() => null) };
+    console.log(`Live before the rest: ${JSON.stringify(report.restLiveStatus.log)}`);
+    if (restPlaying && seekT !== undefined) await ev(`(() => { const p = document.getElementById("movie_player"); p.seekTo(${seekT}, true); p.playVideo(); })()`, null);
+    await sleep(restPlaying ? 1500 : 4000); // the first look at the still frame
+    report.restVideo = await state();
+    report.restPlaying = restPlaying;
+    console.log(`rest frame: video ${report.restVideo?.t} s, ${report.restVideo?.w}x${report.restVideo?.h}, quality ${report.restVideo?.quality}`);
+    await shot(path.join(outDir, 'rest-frame.png'));
+    const vr = await ev<{ x: number; y: number; w: number; h: number }>('(() => { const r = document.querySelector("video.html5-main-video").getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()', { x: 0, y: 0, w: 0, h: 0 });
+    report.rest = [];
+    report.restCards = restSet.map((c, i) => ({ i, card: c.name, x: round(vr.x + c.fx * vr.w), y: round(vr.y + c.fy * vr.h) }));
+    for (const c of restSet) {
+      const x = vr.x + c.fx * vr.w, y = vr.y + c.fy * vr.h;
+      await page.mouse.move(x - 40, y - 40);
+      await sleep(300);
+      await page.mouse.move(x, y, { steps: 3 });
+      const at = Date.now();
+      const seen: { ms: number; shows?: string; name?: string }[] = [];
+      let lastKey = '';
+      while (Date.now() - at < restS * 1000) {
+        const outs = ((await call('liveOutlines').catch(() => null)) as { shows?: string; name?: string }[] | null) ?? [];
+        const o = outs.find((q) => q.shows || q.name);
+        const key = o ? `${o.shows ?? ''}|${o.name ?? ''}` : '';
+        if (key !== lastKey) seen.push({ ms: Date.now() - at, shows: o?.shows, name: o?.name });
+        lastKey = key;
+        if (Date.now() - at > 1000) await page.mouse.move(x + ((Date.now() / 1000) % 2 > 1 ? 1 : 0), y); // a resting hand's jitter
+        await sleep(150);
+      }
+      const first = (f: (q: { shows?: string; name?: string }) => boolean) => seen.find((q) => (q.shows || q.name) && f(q))?.ms ?? null;
+      const row = { card: c.name, expect: c.expect, boxMs: first(() => true), unsureMs: first((q) => q.shows === 'unsure'), sureMs: first((q) => q.shows === 'sure' || (!q.shows && !!q.name)), last: seen.at(-1) ?? null, seen, hoverBox: await call('liveHoverBox').catch(() => null), flags: await call('liveFlags').catch(() => null), stats: await call('liveStats').catch(() => null), allOutlines: await call('liveOutlines').catch(() => null), trail: await call('liveTrail').catch(() => null), log: await call('liveLog').catch(() => null) };
+      report.rest.push(row);
+      console.log(`rest ${c.name}: box ${row.boxMs} ms, unsure ${row.unsureMs}, sure ${row.sureMs}, last ${row.last?.shows ?? ''} ${row.last?.name ?? ''}`);
+      // the frame the extension sees around the pointer (native video pixels, a card and a half wide) and the page there
+      const k = vr.w / 1920;
+      const r = { x: x - 90 * k, y: y - 120 * k, w: 180 * k, h: 240 * k };
+      const i = report.rest.length;
+      const nc = await nativeCrop(r, 0);
+      if (nc) writeFileSync(path.join(outDir, `rest-${i}-native.png`), nc.png);
+      await shot(path.join(outDir, `rest-${i}-page.png`), r);
+      await page.mouse.move(vr.x + vr.w / 2, vr.y + vr.h + 60); // off the picture between cards
+      await sleep(1500);
+    }
+    if (scanClick) {
+      // Scan + click on each card, as a viewer would with Alt+Shift+Y: the popover host's state/card/confident over 10 s.
+      const hostState = () => ev<{ state: string | null; card: string | null; confident: string | null } | null>('(() => { const h = document.getElementById("duel-lens-host"); return h ? { state: h.getAttribute("data-duel-lens-state"), card: h.getAttribute("data-duel-lens-card"), confident: h.getAttribute("data-duel-lens-confident") } : null; })()', null);
+      report.scanClick = [];
+      for (const c of restSet) {
+        const x = vr.x + c.fx * vr.w, y = vr.y + c.fy * vr.h;
+        await page.keyboard.press('Escape');
+        await sleep(500);
+        await call('startScan', tabId);
+        await sleep(800);
+        await page.mouse.move(x - 30, y - 30);
+        await sleep(200);
+        await page.mouse.click(x, y);
+        const at = Date.now();
+        const seen: { ms: number; state: string | null; card: string | null; confident: string | null }[] = [];
+        let lastKey = '';
+        while (Date.now() - at < 10000) {
+          const h = await hostState();
+          const key = h ? `${h.state}|${h.card}|${h.confident}` : 'none';
+          if (key !== lastKey) seen.push({ ms: Date.now() - at, ...(h ?? { state: null, card: null, confident: null }) });
+          lastKey = key;
+          if (h && h.state && !/scan|read|load|wait|busy/i.test(h.state) && Date.now() - at > 1500) break;
+          await sleep(200);
+        }
+        const final = seen.at(-1) ?? null;
+        const names = final?.card && /^\d+$/.test(final.card) ? await nameOf([Number(final.card)]) : {};
+        const row = { card: c.name, expect: c.expect, final, finalName: final?.card ? (names[Number(final.card)] ?? null) : null, seen };
+        report.scanClick.push(row);
+        await shot(path.join(outDir, `scan-${report.scanClick.length}.png`));
+        console.log(`scan+click ${c.name}: ${final ? `${final.state} card=${final.card} (${row.finalName ?? ''}) confident=${final.confident}` : 'no popover host'}`);
+        await page.keyboard.press('Escape');
+        await sleep(500);
+      }
+    }
+  }
+  const T = () => (Date.now() - t0) / 1000;
+  const readLog = async (): Promise<Log | null> => {
+    try {
+      return (await call('liveLog')) as Log | null;
+    } catch (e) {
+      report.errors.push(`liveLog: ${e instanceof Error ? e.message : e}`);
+      return null;
+    }
+  };
+  const readOutlines = async (): Promise<Outline[]> => {
+    try {
+      return ((await call('liveOutlines')) as Outline[] | null) ?? [];
+    } catch {
+      return [];
+    }
+  };
+  // A function declaration: the rest rows (above) call it before this point in the file.
+  async function nameOf(ids: number[]): Promise<Record<number, string>> {
+    try {
+      return (await call('cardNames', ids)) as Record<number, string>;
+    } catch {
+      return {};
+    }
+  }
+
 
   // ---------- the recording loop ----------
   const known = new Set<number>();
@@ -511,7 +602,7 @@ try {
       if (s >= nextQuality) {
         nextQuality = s + 10;
         report.quality.push({ s: round(s), w: ps.w, h: ps.h, ad: ps.ad });
-        if (!ps.ad && ps.h < 1080) await ev(wantQuality, null);
+        if (!ps.ad && ps.h !== qualityH) await ev(wantQuality, null);
       }
     }
     report.trace.push({ s: round(s), status: last?.status ?? null, intervalMs: last?.intervalMs ?? null, voting: last?.voting ?? 0, listed: last?.entries.length ?? 0, stopReason: last?.stopReason ?? null, videoTime: ps ? round(ps.t) : null, paused: ps?.paused ?? null, hidden: ps?.hidden ?? null, ready: ps?.ready ?? null, ad: ps?.ad ?? null, size: ps ? `${ps.w}x${ps.h}` : null, playerError: ps?.err ?? null });

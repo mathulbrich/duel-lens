@@ -55,7 +55,9 @@ export function readOf(response: RecognizeResponse | { error: string }): Read {
 
 /**
  * Promoted on `agree` confident reads of one card, or on one that scores `clear` or more, unless a different card was also read confidently (the track
- * is then ambiguous and keeps voting); rejected once `readLimit` reads have not promoted it.
+ * is then ambiguous and keeps voting); rejected once `readLimit` reads have not promoted it, or sooner when the last
+ * two reads name the same card under the line to the same score (the picture did not change; shown as
+ * "Not sure: <name>", never listed).
  */
 export function settle(reads: Read[]): {
   state: VoteState;
@@ -77,9 +79,17 @@ export function settle(reads: Read[]): {
   const readSure = sure.length > 0;
   if (reads.filter((r) => !(r.cardId === null && (r.moving || readSure))).length >= VOTE.readLimit) return { state: "rejected" };
   if (reads.length >= VOTE.readLimit * 3) return { state: "rejected" }; // a spot that never stops moving: enough
-  // The last two reads gave the same unsure answer to the same score: the picture there did not change, and a third
-  // read would answer the same. Read again only once its zones move (controller.ts readAgainWhereMoved).
   const [a, b] = reads.slice(-2);
-  if (a && b && !a.confident && !b.confident && a.cardId === b.cardId && a.score !== undefined && b.score !== undefined && Math.abs(a.score - b.score) < 0.001) return { state: "rejected" };
+  if (!a || !b) return { state: "voting" };
+  // No early end on empty reads: a hand card can read empty (under the suggestion floor) on its first two crops and
+  // sure on the third or fourth (overframe2-regression.md, a hand of 4 at GoAep09CfEY 9:25; a 2026-12-20 rule that
+  // gave up after two empty reads lost two of them). A paused video's "reading" box ends on the same readLimit reads,
+  // since its reads are never "moving" (controller.ts cycle), where it once took 12.
+  // The last two reads gave the same unsure answer to the same score: the picture there did not change, and a third
+  // read would answer the same. Read again only once its zones move (controller.ts readAgainWhereMoved). Two
+  // agreeing unsure reads to different scores read on, up to readLimit: a playing picture may yet give a sure read
+  // (0.10.2's value, pinned by controller.regression.test.ts). Either way the box shows the agreed card as
+  // "Not sure: <name>" from the second read on, and keeps it once the vote ends (controller.ts cardsOf).
+  if (!a.confident && !b.confident && a.cardId === b.cardId && a.score !== undefined && b.score !== undefined && Math.abs(a.score - b.score) < 0.001) return { state: "rejected" };
   return { state: "voting" };
 }
