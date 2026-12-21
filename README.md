@@ -169,7 +169,7 @@ card's details and picture as a scan does.
   the TCG's list by default, or the OCG's (Options → Banlist; a new install in a Japanese, Korean or Chinese
   browser starts on the OCG's). Nothing shows for a card unlimited on the chosen list.
 - **Genesys points,** in a hexagon: what the card costs in the Genesys format. Only cards that cost points show
-  them.
+  them. The points are refreshed from YGOPRODeck once a day, as Konami changes them between card updates.
 - **Market prices:** TCGplayer (USD) and Cardmarket (EUR), with the date they're from. Informational
   only — there's no buying link. Nothing shows for a card with no price quoted.
 - **The full text,** with a Pendulum card's two effects apart. Below it, one line: the **passcode**, the
@@ -404,7 +404,8 @@ stays in this browser and is sent only to Anthropic. Turning the check off takes
   can tell you when to update. Nothing about you goes with it, and Options can turn it off. Store installs
   never ask: the store updates them.
 - **YGOPRODeck** ([ygoprodeck.com](https://ygoprodeck.com/)) supplies the card data (checked for new
-  cards once a week), the card pictures (each downloaded the first time Duel Lens shows it, then cached),
+  cards once a week, and for changed Genesys points once a day), the card pictures (each downloaded the
+  first time Duel Lens shows it, then cached),
   new cards' artwork, so Duel Lens can recognise them too, and the card text in another language if you
   pick one. These requests carry nothing from your
   screen, but like any website, YGOPRODeck sees your IP address and which card pictures your browser
@@ -437,9 +438,11 @@ About → Privacy policy.
 
 ## Known limitations
 
-- **Full-card foil and overframe prints** (Starlight Rare, Collector's Rare, overframe art): the foil or the
-  art spread over the whole card looks unlike the standard card image, so some aren't recognised, or
-  get a wrong "Low match" list.
+- **Full-card foil prints** (Starlight Rare, Collector's Rare): the foil spread over the whole card looks
+  unlike the standard card image, so some aren't recognised, or get a wrong "Low match" list.
+- **Extended-art ("overframe") prints** are now mostly read from their own picture. A print whose text box
+  reads as an empty plate on a low-quality stream (some foils of Magician of Dark Chaos, for instance) may
+  still show "Low match" or no match.
 - **Stacked and covered cards:** in a pile of overlapping cards, a click on the top card reads it, but the
   cards under it usually get no outline. A card partly covered by a hand or another card doesn't get the
   second try that cut-off cards do: expect "Not sure" or "Low match" at best, and under another card,
@@ -461,7 +464,10 @@ tournament.
 ## Credits and legal
 
 - **Card data and images** come from [YGOPRODeck](https://ygoprodeck.com/), which is not affiliated with
-  Duel Lens. Thanks to YGOPRODeck for the Yu-Gi-Oh! API.
+  Duel Lens. Thanks to YGOPRODeck for the Yu-Gi-Oh! API. A few artworks and extended-art prints that
+  YGOPRODeck has no picture of are built, at build time only, from Konami's own card renders as mirrored
+  by [ygoresources](https://ygoresources.com/), so the card finder can recognise them too; Duel Lens
+  never contacts that site itself (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 - **Third-party code, models and fonts,** and their licences:
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **Claude and Anthropic** are trademarks of Anthropic, PBC. Duel Lens is not affiliated with Anthropic.

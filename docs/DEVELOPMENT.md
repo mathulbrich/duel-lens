@@ -52,7 +52,7 @@ The outlines come from Duel Lens's own card detector, which finds every face-up 
 ## How it works
 
 - **Background service worker** (`src/background`): the shortcut grants `activeTab`. The worker first sends `prepare-capture`: the content script hides its UI and answers `{ ok: true }`, or, while scan mode is open, leaves it and answers `{ ok: true, closed: true }`, and then nothing is captured (so the shortcut and the toolbar icon toggle scan mode off). Otherwise the worker takes a screenshot of the tab, injects the content script, sends `begin-selection` with the screenshot and `reveal` (`Settings.display.reveal`: `'hover'` by default, or `'click'`), and routes messages. A `recognize` with `record: false` is a hover peek: the answer comes back without a history entry (no `entry`), and with no correction, no saved crops, no image prefetch and never the AI. It also keeps:
-  - the card data (IndexedDB, re-checked weekly)
+  - the card data (IndexedDB, re-checked weekly; its Genesys points daily, from the Genesys list alone)
   - the card image cache
   - scan history
   - the AI client
@@ -105,7 +105,7 @@ Until that commit exists (or on a clone made before it), get the model one of tw
 
 - **Provenance:** trained locally by [`tools/train-detector`](../tools/train-detector/README.md), on synthetic duel-stream frames only (rendered from the card images and artworks under `data/`; no video frame). The network is a CenterNet-style oriented-box detector of our own design on a MobileNetV3-Large backbone, fine-tuned from `timm/mobilenetv3_large_100.ra_in1k` (pretrained on ImageNet-1k, whose images have their own research terms). The detector's report: `.superpowers/sdd/2026-09-28-duel-lens-v1/detector-report.md`.
 - **Licence:** Apache-2.0, like its backbone's weights (THIRD_PARTY_NOTICES.md, 2.2).
-- **In git:** unlike the other models it is kept with the source (`.gitignore` re-includes it), SHA-256 `542a03b523cb1398a1b5437dae665908b3bdf61be9b30a2a52e7bcea25dce03c`. `node build.mjs` stops when it is missing (`--no-detector` builds without it: no click to scan), and `npm run release` refuses a build without it.
+- **In git:** unlike the other models it is kept with the source (`.gitignore` re-includes it), SHA-256 `0684357405a6467bbfedad98736521a04266917b3927a877af547d6eb5d07dba`. `node build.mjs` stops when it is missing (`--no-detector` builds without it: no click to scan), and `npm run release` refuses a build without it.
 - **Rebuild it** with `tools/train-detector`: follow [its README](../tools/train-detector/README.md) ("Pipeline"; about 2.5 hours of training on an Apple Silicon Mac), then `final-eval.sh` installs it. The extension keeps its detections at confidence 0.4 or above (`CARD_DETECTOR.minConfidence`, `src/offscreen/detector/spec.ts`).
 
 The embedding model's thresholds (`score` / `margin` / `floor`) are calibrated on real footage. Don't let `tools/benchmark.ts --apply` or `--write` overwrite them: the benchmark calibrates on synthetic `video`, which is too easy for this model to separate right answers from wrong ones.
@@ -152,6 +152,24 @@ npx tsx tools/add-alt-artworks.ts --models dinov2-small-duel-v3b,dinov2-small-du
 - **Refresh the extras** (a new manifest, new cards): run both commands again. The fetch skips the renders it has; `add-alt-artworks.ts` replaces the extras. The committed-index test (`tools/lib/alt-artworks.test.ts`) pins their count: update it with the refresh, on purpose.
 - **After a full `build-index.ts` rebuild,** run `add-alt-artworks.ts` again: `build-index.ts` writes YGOPRODeck's artworks only, and warns when the index it overwrites held extras.
 - **The self-updating index** only ever asks about and downloads YGOPRODeck ids; it keeps the extras, and never fetches them.
+
+**Extended-art ("overframe") faces.** Some prints spread the full illustration across the whole card, with no
+frame around the art. `tools/overframe/list-ea-prints.ts` lists every extended-art print from Yugipedia's set
+lists, and `tools/overframe/fetch-ea-art.ts` downloads each one's face (the illustration alone, without the
+card's name, stars or text box) from ygoresources, one request a second, per the `yugioh-artworks/artworks-index`
+README's "individual card artworks on demand" option. The result is `data/overframe/ea-cards.json` (one record
+per print, with an `id` once the card is in `cards.json` and an `artFile`), with the faces themselves in
+`data/overframe/art/<id>.png` (not in git). `tools/build-index.ts --ea FILE` (the default when
+`data/overframe/ea-cards.json` exists; `--no-ea` leaves them out) cuts each face the same art-box window the
+extension cuts from a straightened card and adds it to the index, tagged `print: 'ea'`
+(`src/shared/index-format.ts`); the card finder scores it like any other vector of that card. `tools/train/
+eval-gate.ts --index-dir DIR` reads a trial index built this way instead of `extension/data`'s, and
+`--detector FILE` swaps in a candidate card detector for the same gate. For training: the detector's generator
+(`tools/train-detector/scene.py`) draws a share of face-up cards from a real extended-art face instead of a
+synthetic rendering (the `extended_art` kind; `--ea-p` / `DL_EA_P`, default 0.06), and a share of those with
+the text box left blank and the top washed out (`DL_EA_BLANK_P`, default 0.35) to match how a foil overframe
+print often reads on a low-quality stream; the embedder's generator (`tools/train/synth.py`) takes the same
+idea through its mix keys `ea` and `eaBlank`.
 
 **Real test set.** Real frames from nine productions judge every recogniser: YCS Paris 2026 (two streams), World Championship 2026, WCQ Stuttgart 2026, Team Solemn Circus locals, the Houston regional (and a 720p rendition), YCS Columbus, a hand-held deck-profile close-up and DarkLaw locals (an oblique camera). They are local only, like all of `data/`: the frames are in `data/debug/frames/`, the labels in `data/realset/` (formats in [`tools/realset/README.md`](../tools/realset/README.md)):
 - `set.json`: 120 labelled cards (80 identified by a person, 40 pseudo-labelled by that earlier prototype's classifier and checked against the artwork);

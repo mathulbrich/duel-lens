@@ -77,7 +77,13 @@ Reuse `store/listing.md`, with these Firefox changes.
 | Screenshots | `store/screenshots/` (AMO shows them at 1280×800) |
 | Tags | yugioh, cards, video, recognition |
 
-### 4a. Release notes, 0.10.3
+### 4a. Release notes, 0.11.0
+
+```text
+Duel Lens now outlines extended-art prints ("overframe" cards, where the artwork runs over the whole card) and knows their pictures: 108 of them are in the card index, and the card finder learned them. Most are read like any other card now; a print whose text box reads as an empty plate on a low-quality stream (some foils of Magician of Dark Chaos, for instance) may still not be. A clicked card also reads better from a slightly off outline: Duel Lens now tries the box both as drawn and straightened to the card's own edges, and keeps the better reading. Genesys points refresh once a day on their own. Card data updated (20 Dec 2026).
+```
+
+### 4a (earlier). Release notes, 0.10.3
 
 ```text
 A smaller card box: the card's facts are drawn as the card draws them (attribute icon, Level or Rank star, Link arrows), its banlist status has the marks players know and a coloured frame around the picture, and the passcode, prices and links share one line. Click the picture to see it bigger. Choose Duel Lens's language in Options (Interface language), whatever the browser's. Live check now follows YouTube to the next video, shows the banlist you chose, no longer flickers when it starts, shows the card put on a pile, and reads hand cards that the next card covers. Card data and Genesys points updated (11 Nov 2026).

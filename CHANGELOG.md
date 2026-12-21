@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.11.0
+
+### Better
+
+- **Extended-art prints.** Duel Lens now outlines extended-art prints ("overframe" cards, where the artwork
+  runs over the whole card) and knows their pictures: 108 of them are in the card index, and the card finder
+  learned them. Most are read like any other card now; a print whose text box reads as an empty plate on a
+  low-quality stream (some foils of Magician of Dark Chaos, for instance) may still not be.
+- **Genesys points a day old at most.** Duel Lens refreshes the Genesys points list once a day on its own (about
+  3.5 MB), instead of only when YGOPRODeck's card database changes and the weekly check sees it; Options → Update now
+  refreshes them too. Cards that leave the list lose their points.
+
+### Fixed
+
+- **Live check on a paused video looks closer where you point.** With the video paused, resting the pointer on a
+  card that Live check hadn't outlined now makes it look again right there, the way it does while the video plays.
+  Before, a small card on a paused picture (at Speed Light especially) could sit under the pointer for as long as
+  you liked and never get a box.
+- **A "reading" box on a paused video gives up as it does on a playing one.** A card that Live check can't read on a
+  paused picture now gets the same four tries as on a playing video (a few seconds), instead of twelve, which kept
+  its box "reading" for up to 15 seconds.
+- **A clicked card reads better from a slightly off outline.** When the box Duel Lens draws around a clicked
+  card is a little too tight or too loose, it's now straightened both the way it was drawn and the way it best
+  fits the card's edges, and the better of the two readings wins. A clicked card's crop is also a little wider,
+  giving it more room to find the card's edges.
+- **The card box shrinks back with its picture.** A click on the bigger picture shrinks it and the card box goes
+  back to its size at once, the box over a Live check card too. Before, the box kept its big height for as long as
+  the pointer stayed on it, with empty room under the card's text. A box that shrinks away from under a resting
+  pointer stays until the pointer really moves.
+
+### Card data
+
+- **New cards.** The card data is up to date (20 Dec 2026): 71 new cards.
+
 ## 0.10.3
 
 ### Better
