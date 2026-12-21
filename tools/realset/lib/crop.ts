@@ -40,9 +40,9 @@ export interface CropBuild {
   inner: UserBox;
 }
 
-/** Same crop cropSelection's screenshot branch produces: 4% margin around `box`. */
-export function buildCrop(image: RGBAImage, box: Rect): CropBuild {
-  const region = expandRect(box, CROP_MARGIN, { x: 0, y: 0, w: image.width, h: image.height });
+/** Same crop cropSelection's screenshot branch produces: 4% margin around `box` (CLICK_CROP_MARGIN for a clicked outline, as cropDetectedCard). */
+export function buildCrop(image: RGBAImage, box: Rect, margin: number = CROP_MARGIN): CropBuild {
+  const region = expandRect(box, margin, { x: 0, y: 0, w: image.width, h: image.height });
   const px = toCropPixels(region);
   const scale = Math.min(1, MAX_CROP_SIDE / Math.max(px.w, px.h));
   const outW = Math.max(1, Math.round(px.w * scale));

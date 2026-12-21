@@ -17,6 +17,15 @@ import { expandRect, videoContentBox, viewportToBitmap, viewportToVideo, type Po
 
 /** Margin added around the box on every side, as a fraction of its size. */
 export const CROP_MARGIN = 0.04;
+/**
+ * The margin around a CLICKED card's outline (cropDetectedCard: its bounds, a share of its size on each side). The
+ * detector's box on a card lying on a pile runs 4-6% tight or loose; the engine fits the outline to the card's edges
+ * before reading it (engine.ts fitOutline, refine.ts: a search band of 14% of the card about each side), which needs the
+ * card's edge inside the crop with gradients around it: at CROP_MARGIN a 6%-too-tight outline put the edge on the
+ * crop's border, and the fit could not grow past it (overframe2-engine.md §4). Drags and Live keep CROP_MARGIN; the
+ * engine's SELECTION margins (hypotheses.ts) mirror both, for telling a crop side that is the picture's edge.
+ */
+export const CLICK_CROP_MARGIN = 0.12;
 /** Longest side of a crop; the engine never looks at more than this. */
 export const MAX_CROP_SIDE = 1600;
 
@@ -284,6 +293,8 @@ async function cropBest(
   const createCanvas = opts.createCanvas ?? defaultCanvas;
   const maxSide = opts.maxSide ?? MAX_CROP_SIDE;
 
+  // A clicked card (its outline comes along) gets the room its fit needs; a drag, the margin as before.
+  const margin = pts ? CLICK_CROP_MARGIN : CROP_MARGIN;
   const under = grabs.filter((g) => viewportToVideo(view, g.contentBox, g.videoWidth, g.videoHeight) !== null);
   const grab = under.find((g) => g.readable && g.canvas);
 
@@ -298,14 +309,14 @@ async function cropBest(
     const toVideo = ([x, y]: Point): Point => [((x - b.x) * grab.videoWidth) / b.w, ((y - b.y) * grab.videoHeight) / b.h];
     corners = pts?.view.map(toVideo);
     clicked = click && toVideo(click.view);
-    region = expandRect(box, CROP_MARGIN, { x: 0, y: 0, w: grab.videoWidth, h: grab.videoHeight });
+    region = expandRect(box, margin, { x: 0, y: 0, w: grab.videoWidth, h: grab.videoHeight });
     source = grab.canvas!;
   } else {
     const { width, height } = sizeOf(screenshot);
     box = shot;
     corners = pts?.shot;
     clicked = click?.shot;
-    region = expandRect(box, CROP_MARGIN, { x: 0, y: 0, w: width, h: height });
+    region = expandRect(box, margin, { x: 0, y: 0, w: width, h: height });
     source = screenshot;
   }
 

@@ -7,8 +7,12 @@ import { cropRGBA, l2normalize, resizeRGBA, rotate180, rotate90, type RGBAImage 
 import { topKByCard } from '../shared/search';
 import { CARD_BACK_ID } from '../shared/types';
 import type { CardDetector } from './detect-cards';
-import { CLICK_REDETECT, clickRedetectPick, COVERED, coveredBy, createEngine as createEngineInTurn, STRAIGHTEN, SUGGEST, suggestions, VISIBLE, type Embedder, type EngineDeps } from './engine';
+import { CLICK_REDETECT, clickRedetectPick, COVERED, coveredBy, createEngine as createEngineInTurn, CLICK_FIT, fitOutline, hypothesisOptions, outlinePick, STRAIGHTEN, straightenOutline, SUGGEST, suggestions, VISIBLE, type Embedder, type EngineDeps } from './engine';
 import { boxCorners, warpQuad, type Rect } from './geometry';
+import { refineCard } from './detector/refine';
+import { buildHypotheses, CLICK_SELECTION_MARGIN, SELECTION_MARGIN } from './hypotheses';
+
+vi.mock('./detector/refine', { spy: true });
 
 // A straightened card's views all in one embedding call, as most tests here read them; the views read in turn
 // (the default) are 'reads a straightened card's views in turn'.
@@ -636,8 +640,9 @@ describe('recognize with a card detector (drags and clicks)', () => {
       expect(res.candidates[0]).toMatchObject({ cardId: 102, source: 'embedding' });
       expect(res.confident).toBe(true);
       expect(res.best).toEqual({ hypothesis: 'quad', rotation: 0 });
-      // Its views only (its corners are its box here, then the box grown): the box as drawn isn't read.
-      expect(log[0]).toHaveLength(2);
+      // Its views only: the outline fitted to the card (its corners are its box, then the box grown), then the outline as
+      // sent (the same two, a pixel apart); the box as drawn isn't read.
+      expect(log[0]).toHaveLength(4);
       const byOutline = meanDiff(log[0][0], artBoxOf(card102()));
       expect(byOutline).toBeLessThan(3);
       expect(res.timings.cardDetect).toBeGreaterThanOrEqual(0);
@@ -648,7 +653,7 @@ describe('recognize with a card detector (drags and clicks)', () => {
       expect(meanDiff(redetected[0][0], artBoxOf(card102()))).toBeGreaterThan(3 * byOutline);
     });
 
-    it('reads every view of it (corners, box, grown) and turns as its corners say, in whatever order they come', async () => {
+    it('reads every view of it (corners, box, grown), after the fitted ones, and turns as its corners say, in whatever order they come', async () => {
       const quad: [number, number][] = [
         [160, 40],
         [260, 40],
@@ -662,8 +667,12 @@ describe('recognize with a card detector (drags and clicks)', () => {
       // Its box: its mean sides (top 100 and bottom 200 wide, both sides 264.8 long), about its centroid.
       const box = cornersOf(210, 170, 150, Math.hypot(50, 260), 0);
       const want = [quad.map(([x, y]) => ({ x, y })), box.map(([x, y]) => ({ x, y })), grownBy(box, STRAIGHTEN.grow)];
-      expect(log[0]).toHaveLength(3);
-      want.forEach((q, i) => expect(meanDiff(log[0][i], artBoxOf(warpQuad(scene, q as never, CARD_W, CARD_H)!))).toBeLessThan(1));
+      // Read after the views of the outline fitted to the card (fitOutline): a keystone this steep (its sides slant 11°)
+      // is fitted within refine.ts's 10° slant, a little off, so the outline's own corners still count.
+      expect(log[0].length).toBeGreaterThan(3);
+      const closest = (q: (typeof want)[number]) => Math.min(...log[0].map((v) => meanDiff(v, artBoxOf(warpQuad(scene, q as never, CARD_W, CARD_H)!))));
+      want.forEach((q) => expect(closest(q)).toBeLessThan(1));
+      expect(meanDiff(log[0][0], artBoxOf(warpQuad(scene, want[0] as never, CARD_W, CARD_H)!))).toBeGreaterThan(1); // the fitted quad comes first
       // Upside down, and sideways: the outline's corners, listed from anywhere, say how the card lies.
       const upside = await engineWith(inside().detector).recognize(sceneWith(card102(), 183), USER, cornersOf(210, 160, 150, 219, 3).reverse());
       expect(upside).toMatchObject({ confident: true, best: { hypothesis: 'quad', rotation: 180 } });
@@ -671,6 +680,128 @@ describe('recognize with a card detector (drags and clicks)', () => {
       const [a, b, c, d] = cornersOf(210, 160, 150, 219, 90);
       const sideways = await engineWith(inside().detector).recognize(sceneWith(card102(), 90), USER, [b, c, d, a]);
       expect(sideways).toMatchObject({ confident: true, best: { hypothesis: 'quad', rotation: 270 } });
+    });
+
+    describe("fits the outline to the card's edges first (refine.ts, as a drag's pick is): a detector's box 6% off still reads the card (overframe2-engine.md)", () => {
+      // The three Graveyard-pile clicks the d7-ea2 candidate lost: the right card, outlined 4-6% too tight or too loose.
+      const pickOf = (scene: RGBAImage, outline: [number, number][]) => straightenOutline(scene, outline)!.pick;
+      const near = (v: number, want: number, tol: number) => Math.abs(v - want) <= tol;
+
+      it('an outline 6% too tight: the pick is the card itself (150×219 at 210,160), not its inner 94%', () => {
+        const pick = pickOf(sceneWith(card102(), 12), cornersOf(210, 160, 150 * 0.94, 219 * 0.94, 12));
+        expect([near(pick.w, 150, 4), near(pick.h, 219, 4), near(pick.cx, 210, 2), near(pick.cy, 160, 2)]).toEqual([true, true, true, true]);
+        expect(Math.abs(pick.angle - rad(12))).toBeLessThan(rad(2));
+      });
+
+      it('an outline 6% too loose, onto the mat: the same', () => {
+        const pick = pickOf(sceneWith(card102(), 12), cornersOf(210, 160, 150 * 1.06, 219 * 1.06, 12));
+        expect([near(pick.w, 150, 4), near(pick.h, 219, 4), near(pick.cx, 210, 2), near(pick.cy, 160, 2)]).toEqual([true, true, true, true]);
+      });
+
+      it("a tight outline listed from the other short side (the detector's angle wrapped): the fitted corners keep its order, so the card still turns as the outline says", async () => {
+        const [a, b, c, d] = cornersOf(210, 160, 150 * 0.94, 219 * 0.94, 90);
+        // (No detection in the crop: the click re-detect has nothing to take, and the outline alone is read.)
+        const sideways = await engineWith(fakeDetector([]).detector).recognize(sceneWith(card102(), 90), USER, [b, c, d, a]);
+        expect(sideways.candidates[0].cardId).toBe(102);
+        expect(sideways).toMatchObject({ confident: true, best: { hypothesis: 'quad', rotation: 270 } });
+        const upside = await engineWith(fakeDetector([]).detector).recognize(sceneWith(card102(), 183), USER, cornersOf(210, 160, 150 * 1.06, 219 * 1.06, 3).reverse());
+        expect(upside.candidates[0].cardId).toBe(102);
+        expect(upside).toMatchObject({ confident: true, best: { hypothesis: 'quad', rotation: 180 } });
+      });
+
+      it("Live's crop (detected) keeps the path it had: no fit, and its outline's first view alone while sure (weak PCs; overframe2-engine.md fix round 1)", async () => {
+        vi.mocked(refineCard).mockClear();
+        const log: RGBAImage[][] = [];
+        const live = createEngineInTurn({ embedder: fakeEmbedder(log), index: fakeIndex(), spec: SPEC, detector: inside().detector });
+        const res = await live.recognize(sceneWith(card102(), 12), USER, cornersOf(210, 160, 150, 219, 12), null, { detected: true });
+        expect(refineCard).not.toHaveBeenCalled();
+        expect(log).toHaveLength(1); // one embedding run...
+        expect(log[0]).toHaveLength(1); // ...of the first view alone
+        expect([res.confident, res.candidates[0].cardId]).toEqual([true, 102]);
+        // A click fits its outline once.
+        vi.mocked(refineCard).mockClear();
+        await engineWith(inside().detector).recognize(sceneWith(card102(), 12), USER, cornersOf(210, 160, 150 * 0.94, 219 * 0.94, 12));
+        expect(refineCard).toHaveBeenCalledTimes(1);
+      });
+
+      it('reads the first view alone when it is sure (views in turn): one embedded image, with the fitted and the raw views distinct', async () => {
+        const scene = sceneWith(card102(), 12);
+        const tight = cornersOf(210, 160, 150 * 0.94, 219 * 0.94, 12);
+        expect(straightenOutline(scene, tight)!.quads.length).toBeGreaterThan(2); // the fit's views, then the outline's own
+        const log: RGBAImage[][] = [];
+        const res = await createEngineInTurn({ embedder: fakeEmbedder(log), index: fakeIndex(), spec: SPEC, detector: fakeDetector([]).detector }).recognize(scene, USER, tight);
+        expect([res.confident, res.candidates[0].cardId]).toEqual([true, 102]);
+        expect(log.flat()).toHaveLength(1);
+      });
+
+      it("keeps each view's own quarter-turn: a raw view that wins across the 45° boundary reports its rotation, not the fit's", async () => {
+        // The card lies at 40°; the outline, tight, at 50°: the fit turns to the card (top edge under 45°: no turn), the outline's own views keep a quarter-turn.
+        const scene = sceneWith(card102(), 40);
+        const outline = cornersOf(210, 160, 150 * 0.94, 219 * 0.94, 50);
+        const sc = straightenOutline(scene, outline)!;
+        const raw = sc.rotations.findIndex((r) => r !== sc.rotations[0]);
+        expect(raw).toBeGreaterThan(0);
+        const v102 = fakeVector(art(102));
+        const junk = l2normalize(new Float32Array(13).map((_, i) => (i === 12 ? 1 : 0)));
+        // A scripted model: only the raw view's upright reading matches card 102.
+        const scripted: Embedder = { modelId: SPEC.id, async embed(images) { return images.map((_, i) => (i === raw ? v102 : junk)); } };
+        const res = await createEngine({ embedder: scripted, index: fakeIndex(), spec: SPEC, detector: fakeDetector([]).detector }).recognize(scene, USER, outline);
+        expect(res.candidates[0].cardId).toBe(102);
+        expect(res.best).toEqual({ hypothesis: 'quad', rotation: sc.rotations[raw] });
+      });
+
+      it("the rescue's edge check holds the outline as sent too: a loose outline on the picture's edge is a cut card even when its fit pulls in", async () => {
+        // An unknown card (nothing matches, so the rescue path runs) fully inside a 420×300 picture at y 12..231; the outline, loose,
+        // starts at y 1: on the top edge (RESCUE.reach 2% of 300 = 6 px), which the inner box's short margin marks as the picture's.
+        const unknown = cardSelection(quadrants([[40, 40, 40], [90, 90, 90], [140, 140, 140], [190, 190, 190]]));
+        const card = cropRGBA(unknown, Math.round(590 * 0.04), Math.round(860 * 0.04), 590, 860);
+        const scene = paste(solid(420, 300, [15, 60, 30]), resizeRGBA(card, 150, 219), 135, 12);
+        const outline: [number, number][] = [[135, 1], [285, 1], [285, 231], [135, 231]];
+        const sc = straightenOutline(scene, outline)!;
+        expect(Math.min(...sc.quads[0].map((p) => p.y))).toBeGreaterThan(6); // the fit found the card's own top edge
+        const seen: RGBAImage[] = [];
+        const detector: CardDetector = { detect: () => Promise.reject(new Error('a scan uses detectInCrop')), detectInCrop: async (img) => { seen.push(img); return []; } };
+        // A floor no reading clears: the normal readings match nothing, and the rescue path runs.
+        const res = await createEngine({ embedder: fakeEmbedder(), index: fakeIndex(), spec: { ...SPEC, thresholds: { ...SPEC.thresholds, floor: 2 } }, detector, suggest: false, lowMatch: false }).recognize(scene, { x: 135, y: 1, w: 150, h: 230 }, outline);
+        expect(res.confident).toBe(false);
+        expect(seen.some((img) => img.height > scene.height)).toBe(true); // the crop padded past the top: the rescue looked
+      });
+
+      it("a click without an inner box builds its box hypotheses from the click margin's box (12%), a drag from the usual 4%", async () => {
+        // No usable outline, no card found in the crop: the readings are the user's box's, assumed from the margin.
+        const scene = sceneWith(card102(), 0);
+        const expected = (margin: number) => buildHypotheses(scene, null, null, { margin, artOfCardShapedBox: false }).filter((h) => h.rotation !== 180).map((h) => h.image);
+        expect(expected(CLICK_SELECTION_MARGIN).length).toBeGreaterThan(0);
+        expect(sameImage(expected(CLICK_SELECTION_MARGIN)[0], expected(SELECTION_MARGIN)[0])).toBe(false);
+        const clicked: RGBAImage[][] = [];
+        await engineWith(fakeDetector([]).detector, clicked).recognize(scene, null, 'not an outline' as never);
+        expect(clicked[0].length).toBe(expected(CLICK_SELECTION_MARGIN).length);
+        clicked[0].forEach((img, i) => expect(sameImage(img, expected(CLICK_SELECTION_MARGIN)[i])).toBe(true));
+        const dragged: RGBAImage[][] = [];
+        await engineWith(fakeDetector([]).detector, dragged).recognize(scene, null);
+        dragged[0].forEach((img, i) => expect(sameImage(img, expected(SELECTION_MARGIN)[i])).toBe(true));
+      });
+
+      it("fitOutline's guards (ClickFitOptions; off as shipped, measured in overframe2-engine.md \"Fit tuning\"): a fit that runs onto the crop's border, or moves a corner too far, is dropped when they are set", () => {
+        // A crop cut 3 px from the card's left and top: the fit finds those edges, 3 px from the border, from a loose outline 10 px in.
+        const scene = cropRGBA(sceneWith(card102(), 0), 135 - 3, 50 - 3, 230, 260); // the card at (135,50)..(285,269) in the scene
+        const outline: [number, number][] = [[13, 13], [153, 13], [153, 222], [13, 222]];
+        const pick = outlinePick(scene, outline)!;
+        expect(CLICK_FIT).toEqual({ refine: expect.anything(), maxMove: null, borderPx: null });
+        const fitted = fitOutline(scene, pick);
+        expect(fitted).not.toBe(pick);
+        expect(Math.min(...fitted.pts.map((p) => p[0]))).toBeLessThan(5); // on the border side
+        expect(fitOutline(scene, pick, { ...CLICK_FIT, borderPx: 5 })).toBe(pick); // dropped: a corner within 5 px of the border, the outline's own was not
+        expect(fitOutline(scene, pick, { ...CLICK_FIT, borderPx: 2 })).not.toBe(pick); // 3 px out: kept
+        expect(fitOutline(scene, pick, { ...CLICK_FIT, maxMove: 0.02 })).toBe(pick); // moved more than 2% of the long side (4 px): dropped
+        expect(fitOutline(scene, pick, { ...CLICK_FIT, maxMove: 0.2 })).not.toBe(pick);
+      });
+
+      it('keeps the outline as sent when the picture supports no better fit (a flat crop: nothing to fit to)', () => {
+        const pick = pickOf(solid(420, 320, [15, 60, 30]), cornersOf(210, 160, 150, 219, 12));
+        expect(pick).toMatchObject({ cx: 210, cy: 160 });
+        expect(near(pick.w, 150, 0.01) && near(pick.h, 219, 0.01)).toBe(true);
+      });
     });
 
     it("scales the outline with the crop when it is shrunk (a crop's long side over MAX_SIDE)", async () => {
@@ -768,11 +899,11 @@ describe('recognize with a card detector (drags and clicks)', () => {
         expect(res.candidates[0].cardId).toBe(102);
         // Straightened from the card found (its views: its box, then the box grown), not from the wrong-way outline.
         expect(log[0]).toHaveLength(2);
-        const byCard = meanDiff(log[0][0], artBoxOf(card102()));
-        expect(byCard).toBeLessThan(3);
+        expect(meanDiff(log[0][0], artBoxOf(card102()))).toBeLessThan(3);
+        // Not from the outline: the outline path (the outline fitted to the card, here within reach) straightens another quad.
         const byOutline: RGBAImage[][] = [];
         await withoutIt(fakeDetector([card()]).detector, byOutline).recognize(scene, USER, wrongWay());
-        expect(meanDiff(byOutline[0][0], artBoxOf(card102()))).toBeGreaterThan(3 * byCard);
+        expect(sameImage(byOutline[0][0], log[0][0])).toBe(false);
       });
 
       it("takes the card found even when a corner of it runs past the crop, which is cut around the outline (8 of the stack's 11 frames)", async () => {
@@ -790,7 +921,7 @@ describe('recognize with a card detector (drags and clicks)', () => {
         expect(byCard).toBeLessThan(3);
         const byOutline: RGBAImage[][] = [];
         await withoutIt(fakeDetector([card()]).detector, byOutline).recognize(scene, inner, outline);
-        expect(meanDiff(byOutline[0][0], artBoxOf(card102()))).toBeGreaterThan(3 * byCard);
+        expect(meanDiff(byOutline[0][0], artBoxOf(card102()))).toBeGreaterThan(byCard);
       });
 
       it('keeps the outline when the card found is tilted within minTilt of it, misses its centre, overlaps it too little or is face-down, and when the detector fails', async () => {
@@ -847,8 +978,11 @@ describe('recognize with a card detector (drags and clicks)', () => {
           expect([onCard.confident, onCard.candidates[0]?.cardId]).toEqual([true, 102]);
           const beside: RGBAImage[][] = [];
           const offCard = await engineWith(fakeDetector([card()]).detector, beside).recognize(scene, USER, wrongWay(), [110, 90]);
-          expect(readByCard(beside)).toBe(false);
-          const asOutline = await withoutIt(fakeDetector([card()]).detector).recognize(scene, USER, wrongWay());
+          // The outline's own path (fitted to the card, within reach here), not the card found's box.
+          expect(sameImage(beside[0][0], on[0][0])).toBe(false);
+          const outlined: RGBAImage[][] = [];
+          const asOutline = await withoutIt(fakeDetector([card()]).detector, outlined).recognize(scene, USER, wrongWay());
+          expect(sameImage(beside[0][0], outlined[0][0])).toBe(true);
           expect({ ...offCard, timings: {} }).toEqual({ ...asOutline, timings: {} });
           // Without the point, the outline's centre decides, as before: the card found holds it.
           const centre: RGBAImage[][] = [];
@@ -873,12 +1007,14 @@ describe('recognize with a card detector (drags and clicks)', () => {
           const run = async (click?: [number, number]) => {
             const log: RGBAImage[][] = [];
             await engineWith(fakeDetector([shrunkCard()]).detector, log).recognize(big, { x: 500, y: 100, w: 1100, h: 1400 }, cornersOf(1050, 800, 800, 1150, -20), click);
-            return meanDiff(log[0][0], artBoxOf(card102())) < 12;
+            return log[0][0];
           };
-          expect(await run()).toBe(true);
-          // (550, 450) in the crop's pixels is (419, 343) once shrunk: off the card found. Unscaled, it would be on it.
-          expect(await run([550, 450])).toBe(false);
-          expect(await run([1050, 800])).toBe(true);
+          const byCard = await run();
+          expect(meanDiff(byCard, artBoxOf(card102()))).toBeLessThan(12);
+          // (550, 450) in the crop's pixels is (419, 343) once shrunk: off the card found, so the outline's path is read.
+          // Unscaled, it would be on it.
+          expect(sameImage(await run([550, 450]), byCard)).toBe(false);
+          expect(sameImage(await run([1050, 800]), byCard)).toBe(true);
         });
       });
 
@@ -1677,6 +1813,13 @@ describe('the layout check: a face-up card lying upside down is read turned 180�
 
 // SUGGEST's floor, recalibrated to 0.66 on 2026-10-30 (data/debug/suggest-floor/table.md): a weak but real card
 // (realset2's Scrap Synchron, 0.669) gets its one-card "Not sure"; under 0.66 still reads nothing.
+describe('hypothesisOptions: the margin the content script put around the box, for a click without an inner box', () => {
+  it('passes the click margin for a click, the selection margin otherwise', () => {
+    expect(hypothesisOptions(null, false, CLICK_SELECTION_MARGIN).margin).toBe(0.12);
+    expect(hypothesisOptions(null, false).margin).toBe(SELECTION_MARGIN);
+  });
+});
+
 describe('SUGGEST, as shipped', () => {
   const c = (cardId: number, score: number) => ({ cardId, imageId: cardId, score });
   it('offers a card from 0.66, and the cards within 0.08 of it', () => {

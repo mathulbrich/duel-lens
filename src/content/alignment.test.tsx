@@ -156,9 +156,9 @@ it("crops a clicked card from the screenshot's own pixels, with the margin, at d
   fireEvent.pointerUp(layer, { clientX: 1050, clientY: 375, pointerId: 1 });
 
   await waitFor(() => expect(sent.some((m) => m.type === 'recognize')).toBe(true));
-  // (2000,600,200,300) +4% -> (1992,588,216,324): the same pixels as the drag above.
-  expect(draws[0]).toEqual([BITMAP, 1992, 588, 216, 324, 0, 0, 216, 324]);
+  // (2000,600,200,300) + CLICK_CROP_MARGIN 12% (24, 36) -> (1976,564,248,372): the drag above's pixels, with a click's wider margin.
+  expect(draws[0]).toEqual([BITMAP, 1976, 564, 248, 372, 0, 0, 248, 372]);
   const recognize = sent.find((m) => m.type === 'recognize') as Extract<ToBackground, { type: 'recognize' }>;
-  expect(recognize.crop.inner).toEqual({ x: 8, y: 12, w: 200, h: 300 });
+  expect(recognize.crop.inner).toEqual({ x: 24, y: 36, w: 200, h: 300 });
   expect(recognize.crop.source).toBe('screenshot');
 });

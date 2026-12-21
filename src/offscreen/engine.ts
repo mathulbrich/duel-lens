@@ -21,11 +21,11 @@ import { CARD_H, CARD_W } from '../shared/card-layout';
 import type { CardDetector } from './detect-cards';
 import { elapsedMs as ms } from './elapsed';
 import { boundsOf, boxCorners, insideShare, iou, pickBox, PICK_MIN_IOU, polygonIou, signedArea, warpQuad, type Point, type Quad, type Rect, type ScoredBox } from './geometry';
-import { buildHypotheses, userBox, type Hypothesis, type HypothesisOptions } from './hypotheses';
+import { buildHypotheses, CLICK_SELECTION_MARGIN, SELECTION_MARGIN, userBox, type Hypothesis, type HypothesisOptions } from './hypotheses';
 import { findBadge, inpaint } from './badge';
 import { fillUnseen, frameSides, inset, padSides, sidesReached, warpQuadMasked } from './truncation';
 import { orientationOf } from './layout-check';
-import { estimateTilt } from './detector/refine';
+import { estimateTilt, REFINE, refineCard } from './detector/refine';
 import { COVER, coveredCard, hideRight, type CoverOptions, type CoveredCard } from './visible';
 
 export interface Embedder {
@@ -398,8 +398,12 @@ export interface StraightenedCard {
   quads: Quad[];
   /** ...and the card straightened from them; empty when no view can be straightened (a degenerate quad). */
   cards: RGBAImage[];
-  /** Clockwise turn from the selection to the cards (the quad hypotheses' rotations are relative to the card). */
+  /** Clockwise turn from the selection to the cards (the quad hypotheses' rotations are relative to the card): the first view's. */
   rotation: Rotation;
+  /** The same per view (`quads[i]`): a clicked outline's fit can cross a quarter-turn boundary its own views do not. */
+  rotations: Rotation[];
+  /** A clicked outline's corners as sent (cardCorners order), when the views are its fit's: the rescue's edge check holds both. */
+  outline?: Quad;
 }
 
 /** A detection in pickBox's terms: its corners as points, its confidence spelled out. */
@@ -469,11 +473,11 @@ export function straightenPick(img: RGBAImage, boxes: readonly DetectedCardBox[]
   const views = pickViews(boxes, user);
   if (!views) return null;
   const cards = views.quads.map((q) => warpQuad(img, q, CARD_W, CARD_H)).filter((c): c is RGBAImage => c !== null);
-  return { pick: views.pick, quads: views.quads, cards, rotation: views.rotation };
+  return { pick: views.pick, quads: views.quads, cards, rotation: views.rotation, rotations: views.quads.map(() => views.rotation) };
 }
 
 /** A pick and its STRAIGHTEN views, not yet straightened (`names[i]` is `quads[i]`'s view). */
-type PickViews = Omit<StraightenedCard, 'cards'> & { names: (typeof STRAIGHTEN.views)[number][] };
+type PickViews = Omit<StraightenedCard, 'cards' | 'rotations' | 'outline'> & { names: (typeof STRAIGHTEN.views)[number][] };
 
 /** straightenPick's pick and its views, not yet straightened. */
 function pickViews(boxes: readonly DetectedCardBox[], user: Rect): PickViews | null {
@@ -506,6 +510,12 @@ const OUTLINE_SLACK = 1;
  * cards are outlined. Null when the outline isn't 4 finite corners inside the crop, or no view can be straightened.
  */
 export function straightenOutline(img: RGBAImage, outline: unknown): StraightenedCard | null {
+  const pick = outlinePick(img, outline);
+  return pick && straightenFitted(img, pick);
+}
+
+/** A clicked outline as a pick (see straightenOutline), not yet fitted or straightened; null when it isn't 4 finite corners inside the crop. */
+export function outlinePick(img: RGBAImage, outline: unknown): DetectedCardBox | null {
   if (!Array.isArray(outline) || outline.length !== 4) return null;
   const inside = (v: unknown, size: number) => typeof v === 'number' && Number.isFinite(v) && v >= -OUTLINE_SLACK && v <= size + OUTLINE_SLACK;
   if (!outline.every((p) => Array.isArray(p) && p.length === 2 && inside(p[0], img.width) && inside(p[1], img.height))) return null;
@@ -517,14 +527,90 @@ export function straightenOutline(img: RGBAImage, outline: unknown): Straightene
     pts,
   };
   if (!(Math.abs(signedArea(scored(pick).corners)) >= 1) || !(pick.w >= 1)) return null;
-  return straightenCard(img, pick);
+  return pick;
+}
+
+/**
+ * A clicked outline's pick straightened in the STRAIGHTEN views of its fit to the card (fitOutline) and then in its own,
+ * as sent: eval-straighten.ts's "merged" rule, which reads every view and keeps the best (and in turn, the first alone
+ * while it is sure: deps.viewsInTurn). The fit alone (overframe2-engine.md's design A) lost confidence where the fit
+ * snaps to other edges, on overframe art: with the d7-ea2 candidate 4 UK overframe clicks were lost and 7 went from sure
+ * to "Not sure"; read both, every row of the shipped detector stays and the candidate's lost Graveyard clicks come back
+ * (2 of 3). Null when no view can be straightened.
+ */
+function straightenFitted(img: RGBAImage, pick: DetectedCardBox): StraightenedCard | null {
+  const fitted = fitOutline(img, pick);
+  if (fitted === pick) return straightenCard(img, pick);
+  const views = viewsOf(fitted);
+  const own = viewsOf(pick);
+  const quads = [...views.quads];
+  const rotations = views.quads.map(() => views.rotation);
+  for (const q of own.quads) {
+    if (quads.some((v) => sameQuad(v, q))) continue;
+    quads.push(q);
+    rotations.push(own.rotation);
+  }
+  const warped = quads.map((q) => warpQuad(img, q, CARD_W, CARD_H));
+  const kept = warped.map((card, i) => i).filter((i) => warped[i] !== null);
+  if (kept.length === 0) return null;
+  return {
+    pick: fitted,
+    quads: kept.map((i) => quads[i]),
+    cards: kept.map((i) => warped[i]!),
+    rotation: views.rotation,
+    rotations: kept.map((i) => rotations[i]),
+    outline: own.quads[0],
+  };
+}
+
+/**
+ * A clicked outline fitted to the card's edges in `img` (refine.ts: the tilt from the gradients inside the box, then
+ * each side as the strong edge nearest it), as a drag's pick is by the detector's detectInCrop. The outline comes from
+ * the whole screenshot, where the detector sees the card small, and its box can run 4-6% tight or loose on a card lying
+ * on a pile: three Graveyard clicks read nothing from a candidate detector's outlines of the right card so
+ * (overframe2-engine.md), where the same cards dragged, fitted first, were read. Only a fit of all 4 sides counts
+ * ('quad'): a tilt alone would trade the model's corners (a keystone under a tilted camera) for a rectangle of the same
+ * size, and a wrong-way outline is the click re-detect's case. The fitted corners keep the outline's order (cardCorners,
+ * then alignedTo): which short side is the card's top comes from the outline, as before, and the 180° quad hypothesis
+ * covers the other. The outline as sent otherwise.
+ */
+export interface ClickFitOptions {
+  /** refine.ts's settings for a clicked outline's fit (REFINE's by default). */
+  refine: typeof REFINE;
+  /**
+   * A fit whose corner moved more than this share of the outline's long side is dropped (the outline is read as sent):
+   * on a column or pile card with a close neighbour the side search can run onto it. Null: never dropped.
+   */
+  maxMove: number | null;
+  /** A fit with a corner within this many pixels of the crop's border (where the outline's own was not) is dropped. Null: never. */
+  borderPx: number | null;
+}
+
+/** The click fit as shipped: refine.ts's own settings, no fit dropped (overframe2-engine.md "Fit tuning" measured the alternatives). */
+export const CLICK_FIT: ClickFitOptions = { refine: REFINE, maxMove: null, borderPx: null };
+
+export function fitOutline(img: RGBAImage, pick: DetectedCardBox, opts: ClickFitOptions = CLICK_FIT): DetectedCardBox {
+  const r = refineCard(img, pick, opts.refine);
+  if (r.refined !== 'quad') return pick;
+  const own = cardCorners(scored(pick).corners);
+  const q = alignedTo(cardCorners(r.pts.map(([x, y]) => ({ x, y })) as Quad), own);
+  if (opts.maxMove !== null) {
+    const limit = opts.maxMove * Math.max(pick.w, pick.h);
+    if (q.some((p, k) => sideLength(p, own[k]) > limit)) return pick;
+  }
+  if (opts.borderPx !== null) {
+    const nearBorder = (p: Point) => p.x < opts.borderPx! || p.y < opts.borderPx! || p.x > img.width - opts.borderPx! || p.y > img.height - opts.borderPx!;
+    if (q.some((p, k) => nearBorder(p) && !nearBorder(own[k]))) return pick;
+  }
+  const pts = q.map((p): [number, number] => [p.x, p.y]);
+  return { ...pick, ...meanBox(pts), pts };
 }
 
 /** `pick` straightened in every STRAIGHTEN view (the part outside `img` black); null when no view can be straightened. */
 function straightenCard(img: RGBAImage, pick: DetectedCardBox): StraightenedCard | null {
   const views = viewsOf(pick);
   const cards = views.quads.map((q) => warpQuad(img, q, CARD_W, CARD_H)).filter((card): card is RGBAImage => card !== null);
-  return cards.length > 0 ? { pick, quads: views.quads, cards, rotation: views.rotation } : null;
+  return cards.length > 0 ? { pick, quads: views.quads, cards, rotation: views.rotation, rotations: views.quads.map(() => views.rotation) } : null;
 }
 
 /**
@@ -689,8 +775,8 @@ function viewsOf(pick: DetectedCardBox): PickViews {
  * decides. With no card, the box as drawn; once the detector has looked and found no card there, a
  * card-shaped box is read as a whole card only (not as the artwork alone: a sleeve's or the mat's art).
  */
-export function hypothesisOptions(found: StraightenedCard | null, looked: boolean): HypothesisOptions {
-  return { userBoxWithCard: found?.pick.kind === 'face-down', artOfCardShapedBox: !looked };
+export function hypothesisOptions(found: StraightenedCard | null, looked: boolean, margin = SELECTION_MARGIN): HypothesisOptions {
+  return { userBoxWithCard: found?.pick.kind === 'face-down', artOfCardShapedBox: !looked, margin };
 }
 
 /** Throws unless `index` holds `spec`'s vectors. */
@@ -749,13 +835,16 @@ export function createEngine(deps: EngineDeps): Engine {
     detected = false,
   ): Promise<{ found: StraightenedCard | null; looked: boolean; clicked?: boolean; covered?: boolean }> {
     let t = performance.now();
-    if (outline != null) {
-      const picked = straightenOutline(img, outline);
+    const outlined = outline != null ? outlinePick(img, outline) : null;
+    if (outlined) {
+      // Live's box is read as it was (one view while sure, no fit): the fit and its views are a clicked scan's (weak PCs).
+      const picked = detected ? straightenCard(img, outlined) : straightenFitted(img, outlined);
       if (picked) {
         timings.straighten = ms(t);
         // Live's box is the detector's own, from the whole frame: looking again in the crop costs a detector run (about a
-        // sixth of a read on a slow computer) for a box it already has.
-        const again = redetect && !detected ? await redetectClick(img, picked, click, redetect, timings) : null;
+        // sixth of a read on a slow computer) for a box it already has. The outline as sent is what the card found is
+        // held against (CLICK_REDETECT was calibrated on it), not its fit.
+        const again = redetect && !detected ? await redetectClick(img, outlined, click, redetect, timings) : null;
         return { found: again ?? picked, looked: true, clicked: true };
       }
     }
@@ -785,12 +874,13 @@ export function createEngine(deps: EngineDeps): Engine {
 
   /**
    * The click re-detect (CLICK_REDETECT): the clicked card straightened from the card the detector finds in the
-   * click's crop, when that card qualifies (holding `at`, where it was clicked, when known); null keeps the outline
+   * click's crop, when that card qualifies against `clicked`, the outline as sent (holding `at`, where it was clicked, when
+   * known); null keeps the outline
    * (also with no detector, or when it fails).
    */
   async function redetectClick(
     img: RGBAImage,
-    clicked: StraightenedCard,
+    clicked: DetectedCardBox,
     at: Point | null,
     opts: ClickRedetectOptions,
     timings: Record<string, number>,
@@ -807,7 +897,7 @@ export function createEngine(deps: EngineDeps): Engine {
       timings.cardDetect = ms(t);
     }
     if (!Array.isArray(boxes)) return null;
-    const better = clickRedetectPick(clicked.pick, boxes, opts, at);
+    const better = clickRedetectPick(clicked, boxes, opts, at);
     // Straightened as a drag's pick is: a corner may run a little past the crop, which was cut around the outline
     // (the stack's top card, on 8 of its 11 frames). Still the user's own pick, as the clicked outline is.
     return better ? straightenCard(img, { ...better, conf: 1, kind: 'face-up' }) : null;
@@ -825,10 +915,12 @@ export function createEngine(deps: EngineDeps): Engine {
     user: Rect,
     found: StraightenedCard | null,
     opts: RescueOptions,
+    margin = SELECTION_MARGIN,
   ): Promise<{ hyps: Hypothesis[]; lists: Candidate[][]; turns: Rotation[]; truncated: boolean }> {
     const out = { hyps: [] as Hypothesis[], lists: [] as Candidate[][], turns: [] as Rotation[], truncated: false };
-    // The picture edges the card (or, with no card, the user's box) reaches: none, no rescue.
-    const sides = frameSides(img.width, img.height, innerImg);
+    // The picture edges the card (or, with no card, the user's box) reaches (`margin`: the content script's around the
+    // box, a click's being wider): none, no rescue.
+    const sides = frameSides(img.width, img.height, innerImg, margin);
     if (sides.length === 0 || !detector) return out;
     const tol = Math.max(2, opts.reach * Math.min(img.width, img.height));
     const userQuad: Point[] = [
@@ -837,7 +929,9 @@ export function createEngine(deps: EngineDeps): Engine {
       { x: user.x + user.w, y: user.y + user.h },
       { x: user.x, y: user.y + user.h },
     ];
-    const reached = sidesReached(found?.quads[0] ?? userQuad, img.width, img.height, sides, tol);
+    // A clicked outline's fit can pull in from an edge the outline as sent touched: either touching counts.
+    const quads = found ? [found.quads[0], ...(found.outline ? [found.outline] : [])] : [userQuad];
+    const reached = [...new Set(quads.flatMap((q) => sidesReached(q, img.width, img.height, sides, tol)))];
     if (reached.length === 0) return out;
     if (found && found.pick.kind !== 'face-down') out.truncated = true;
     // The crop padded past those edges: the detector's face-up card there, whole.
@@ -999,7 +1093,9 @@ export function createEngine(deps: EngineDeps): Engine {
     thorough = false,
   ): Promise<{ answer: Answer | null; truncated: boolean }> {
     const innerImg = scaleBox(inner, input, img);
-    const user = userBox(img, innerImg);
+    // The margin the content script put around the box: a clicked outline's CLICK_CROP_MARGIN, Live's and a drag's the usual.
+    const margin = outline != null && !detected ? CLICK_SELECTION_MARGIN : SELECTION_MARGIN;
+    const user = userBox(img, innerImg, margin);
     if (detected && rescue) {
       // A Live card cut by the picture's edge: read the rescue's way from the frame detector's whole outline first.
       const t0 = performance.now();
@@ -1019,7 +1115,7 @@ export function createEngine(deps: EngineDeps): Engine {
 
     let t = performance.now();
     const source = shrinkTo(img, hypothesisMax);
-    const hypotheses = buildHypotheses(source, found?.cards ?? null, scaleBox(inner, input, source), hypothesisOptions(found, looked));
+    const hypotheses = buildHypotheses(source, found?.cards ?? null, scaleBox(inner, input, source), hypothesisOptions(found, looked, margin));
     timings.crop = ms(t);
 
     // Two stages: try the upright reading first (0°, plus 90°/270° for a sideways/defense
@@ -1048,7 +1144,7 @@ export function createEngine(deps: EngineDeps): Engine {
     // at ±90° and either short side can come out as the card's top. Its first reading, when sure only by the second
     // rule (under the main score), is read turned 180° too before it answers (a synthetic covered card was read
     // wrong otherwise). Upright cards, and drags, keep the stages as they were.
-    const sideways = clicked && (cardRotation === 90 || cardRotation === 270);
+    const sideways = clicked && (found?.rotations ?? [cardRotation]).some((r) => r === 90 || r === 270);
     const sureOf = (m: ReturnType<typeof mergeCandidates>) =>
       decide(m, sideways ? { ...spec.thresholds, second: undefined } : spec.thresholds).confident;
     // A straightened card's views in turn (deps.viewsInTurn): the first alone, the others only when it isn't sure.
@@ -1088,7 +1184,7 @@ export function createEngine(deps: EngineDeps): Engine {
       timings.stage2 = ms(t);
     }
     // Clockwise turn from the selection to each hypothesis's card (quad rotations are relative to it).
-    let turns: Rotation[] = hyps.map((h) => (h.id === 'quad' ? cardRotation : 0));
+    let turns: Rotation[] = hyps.map((h) => (h.id === 'quad' ? (found?.rotations[h.view ?? 0] ?? cardRotation) : 0));
     let truncated = false;
     let rescued = false;
     let badged = false;
@@ -1097,7 +1193,8 @@ export function createEngine(deps: EngineDeps): Engine {
       // Nothing above the model's floor: the rescue path, when the detector looked at the crop.
       if (rescue && looked) {
         t = performance.now();
-        const more = await rescueReadings(img, source, innerImg, user, found, rescue);
+        // A clicked card's crop has the wider CLICK_CROP_MARGIN around its outline (Live's, `detected`, the usual one).
+        const more = await rescueReadings(img, source, innerImg, user, found, rescue, margin);
         timings.rescue = ms(t);
         truncated = more.truncated;
         // An answer only when the rescue's own readings clear its floor, and made of them alone: the normal

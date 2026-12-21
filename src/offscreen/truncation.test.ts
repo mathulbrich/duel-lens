@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { CROP_MARGIN } from '../content/capture';
+import { CLICK_CROP_MARGIN, CROP_MARGIN } from '../content/capture';
 import { expandRect } from '../content/geometry';
 import type { RGBAImage } from '../shared/preprocess';
 import { boxCorners, warpQuad, type Quad } from './geometry';
-import { SELECTION_MARGIN } from './hypotheses';
+import { CLICK_SELECTION_MARGIN, SELECTION_MARGIN } from './hypotheses';
 import { fillUnseen, frameSides, padSides, sidesReached, warpQuadMasked } from './truncation';
 
 /** A w×h image whose pixels encode their coordinates (red = x, green = y, blue 50). */
@@ -33,6 +33,7 @@ function contentCrop(box: { x: number; y: number; w: number; h: number }, W: num
 describe('frameSides', () => {
   it("assumes the content script's margin (the two constants must agree)", () => {
     expect(SELECTION_MARGIN).toBe(CROP_MARGIN);
+    expect(CLICK_SELECTION_MARGIN).toBe(CLICK_CROP_MARGIN);
   });
 
   it('finds no picture edge in a crop with its whole margin on every side', () => {

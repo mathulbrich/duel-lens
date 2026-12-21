@@ -18,6 +18,8 @@ export interface Hypothesis {
    */
   rotation: Rotation;
   image: RGBAImage;
+  /** For `quad`: which straightened view (StraightenedCard.cards[view]) it is cut from. */
+  view?: number;
 }
 
 /**
@@ -26,6 +28,8 @@ export interface Hypothesis {
  * whenever the crop carries it.
  */
 export const SELECTION_MARGIN = 0.04;
+/** The margin the content script adds around a CLICKED card's outline (content/capture.ts CLICK_CROP_MARGIN): a drag's and Live's crops keep SELECTION_MARGIN. */
+export const CLICK_SELECTION_MARGIN = 0.12;
 /** How far a selection's aspect ratio may be from CARD_ASPECT and still count as a card. */
 export const CARD_ASPECT_TOLERANCE = 0.12;
 
@@ -90,7 +94,7 @@ function turnRect(r: Rect, W: number, H: number, rotation: Rotation): Rect {
  * The user's box inside the selection: `inner` (crop.inner) clipped to the image when it is
  * usable, otherwise the selection minus the content script's nominal margin.
  */
-export function userBox(sel: RGBAImage, inner?: Rect | null): Rect {
+export function userBox(sel: RGBAImage, inner?: Rect | null, margin = SELECTION_MARGIN): Rect {
   if (inner && [inner.x, inner.y, inner.w, inner.h].every(Number.isFinite)) {
     const x0 = Math.max(0, inner.x);
     const y0 = Math.max(0, inner.y);
@@ -98,7 +102,7 @@ export function userBox(sel: RGBAImage, inner?: Rect | null): Rect {
     const y1 = Math.min(sel.height, inner.y + inner.h);
     if (x1 - x0 >= 1 && y1 - y0 >= 1) return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   }
-  const t = SELECTION_MARGIN / (1 + 2 * SELECTION_MARGIN);
+  const t = margin / (1 + 2 * margin);
   return { x: sel.width * t, y: sel.height * t, w: sel.width * (1 - 2 * t), h: sel.height * (1 - 2 * t) };
 }
 
@@ -140,6 +144,8 @@ function boxShape(box: Rect): 'portrait-card' | 'landscape-card' | 'other' {
 }
 
 export interface HypothesisOptions {
+  /** The margin the content script put around the box (SELECTION_MARGIN, a click's CLICK_SELECTION_MARGIN): userBox's fallback without `inner`. */
+  margin?: number;
   /**
    * Whether a card-shaped box with no card found in it is also read as the artwork alone (H3; default
    * true). The engine turns it off once the card detector has looked at the crop and found no card
@@ -192,12 +198,12 @@ export function buildHypotheses(
   for (const rotation of [0, 180] as const) {
     for (const warpedCard of cards) {
       const card = { x: 0, y: 0, w: warpedCard.width, h: warpedCard.height };
-      out.push({ id: 'quad', rotation, image: cutBox(warpedCard, rotation, card, ART_BOX) });
+      out.push({ id: 'quad', rotation, image: cutBox(warpedCard, rotation, card, ART_BOX), view: cards.indexOf(warpedCard) });
     }
   }
 
   if (quad && opts.userBoxWithCard === false) return out;
-  const box = userBox(selection, inner);
+  const box = userBox(selection, inner, opts.margin);
   const shape = boxShape(box);
   if (shape !== 'other') {
     for (const rotation of shape === 'portrait-card' ? ([0, 180] as const) : ([90, 270] as const)) {

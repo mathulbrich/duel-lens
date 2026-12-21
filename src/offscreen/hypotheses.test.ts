@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ART_BOX, CARD_ASPECT } from '../shared/card-layout';
 import type { RGBAImage } from '../shared/preprocess';
-import { buildHypotheses, type Hypothesis } from './hypotheses';
+import { buildHypotheses, type Hypothesis, CLICK_SELECTION_MARGIN, SELECTION_MARGIN, userBox } from './hypotheses';
 
 // Every pixel encodes its own coordinates, so any output pixel tells where it came from.
 function coordImage(width: number, height: number): RGBAImage {
@@ -290,5 +290,21 @@ describe('buildHypotheses', () => {
 
   it('refuses an empty selection', () => {
     expect(() => buildHypotheses({ data: new Uint8ClampedArray(0), width: 0, height: 0 })).toThrow(/empty/i);
+  });
+});
+
+describe("userBox's fallback margin (no inner box): the content script's, a click's being wider", () => {
+  const sel = { width: 248, height: 372, data: new Uint8ClampedArray(248 * 372 * 4) };
+  const boxAt = (m: number) => {
+    const t = m / (1 + 2 * m);
+    return { x: 248 * t, y: 372 * t, w: 248 * (1 - 2 * t), h: 372 * (1 - 2 * t) };
+  };
+  it('is SELECTION_MARGIN by default and the margin given otherwise', () => {
+    expect(userBox(sel, null)).toEqual(boxAt(SELECTION_MARGIN));
+    expect(userBox(sel, null, CLICK_SELECTION_MARGIN)).toEqual(boxAt(CLICK_SELECTION_MARGIN));
+  });
+  it('reaches buildHypotheses through its options: the whole-card reading is cut from the narrower box', () => {
+    const whole = (margin?: number) => buildHypotheses(sel, null, null, margin === undefined ? {} : { margin }).find((h) => h.id === 'whole')!.image;
+    expect(whole(CLICK_SELECTION_MARGIN).width).toBeLessThan(whole().width);
   });
 });

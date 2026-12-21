@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { frameBoxToShot } from '../background/frame-detect';
 import {
   cropDetectedCard,
+  CLICK_CROP_MARGIN,
   cropSelection,
   decodeScreenshot,
   encodeFrame,
@@ -270,9 +271,33 @@ describe('cropDetectedCard', () => {
   });
 
   describe("the card's outline, for the engine to straighten the card from (click-regression-report.md)", () => {
+    it('cuts a clicked card with CLICK_CROP_MARGIN around its bounds, not a drag\'s CROP_MARGIN: room for the engine to fit the outline to the card (overframe2-engine.md)', async () => {
+      const { createCanvas } = cropFactory();
+      const shotPts: [number, number][] = [
+        [400, 300],
+        [600, 300],
+        [600, 600],
+        [400, 600],
+      ];
+      // 12% of 200 and of 300: the crop starts at (376, 264); the outline's bounds are the inner box.
+      expect(CLICK_CROP_MARGIN).toBe(0.12);
+      const out = await cropDetectedCard({ x: 400, y: 300, w: 200, h: 300 }, SHOT, [], { viewportWidth: 1000, createCanvas, shotPts });
+      expect(out.crop).toMatchObject({ width: 248, height: 372, inner: { x: 24, y: 36, w: 200, h: 300 } });
+      expect(out.crop.outline).toEqual([
+        [24, 36],
+        [224, 36],
+        [224, 336],
+        [24, 336],
+      ]);
+      // Over a readable video the margin is the same share, in native video pixels.
+      const video = await cropDetectedCard({ x: 200, y: 437.5, w: 100, h: 150 }, SHOT, [videoGrab(true)], { viewportWidth: 1000, createCanvas: cropFactory().createCanvas, shotPts: [[200, 437.5], [300, 437.5], [300, 587.5], [200, 587.5]] });
+      // The 100×150 CSS box is 96×144 native px there: 12% is 11.5 and 17.3, from a whole-pixel origin.
+      expect(video.crop).toMatchObject({ source: 'video', inner: { x: 12, y: 18, w: 96, h: 144 } });
+    });
+
     it('sends its corners in the crop\'s pixels, in their order, with a crop cut from the screenshot', async () => {
       const { createCanvas } = cropFactory();
-      // A turned card: its bounds are (400,300,200,300), cut from (392,288).
+      // A turned card: its bounds are (400,300,200,300), cut from (376,264) (CLICK_CROP_MARGIN: 24 and 36).
       const shotPts: [number, number][] = [
         [450, 300],
         [600, 350],
@@ -281,10 +306,10 @@ describe('cropDetectedCard', () => {
       ];
       const out = await cropDetectedCard({ x: 400, y: 300, w: 200, h: 300 }, SHOT, [], { viewportWidth: 1000, createCanvas, shotPts });
       expect(out.crop.outline).toEqual([
-        [58, 12],
-        [208, 62],
-        [158, 312],
-        [8, 262],
+        [74, 36],
+        [224, 86],
+        [174, 336],
+        [24, 286],
       ]);
     });
 
@@ -300,14 +325,14 @@ describe('cropDetectedCard', () => {
           [200, 587.5],
         ],
       });
-      // CSS (100,218.75)..(150,293.75) -> video px (192,192)..(288,336), cut from (188,186).
+      // CSS (100,218.75)..(150,293.75) -> video px (192,192)..(288,336), cut from (180,174) (12%: 11.5 and 17.3, whole pixels).
       expect(video.crop.outline).toEqual([
-        [4, 6],
-        [100, 6],
-        [100, 150],
-        [4, 150],
+        [12, 18],
+        [108, 18],
+        [108, 162],
+        [12, 162],
       ]);
-      // Measured on a 1000 px wide image (x2 on the decoded screenshot), then a crop over 1600 px shrunk by 1600/1664.
+      // Measured on a 1000 px wide image (x2 on the decoded screenshot), then a crop over 1600 px shrunk by 1600/1984.
       const big = await cropDetectedCard({ x: 100, y: 0, w: 800, h: 780 }, SHOT, [], {
         viewportWidth: 1000,
         shotWidth: 1000,
@@ -319,14 +344,14 @@ describe('cropDetectedCard', () => {
           [100, 780],
         ],
       });
-      // (200,0,1600,1560) +4%, clipped to the screenshot -> cut from (136,0), 1728x1600, its long side shrunk to 1600.
-      const s = 1600 / 1728;
+      // (200,0,1600,1560) +12% (192, 187), clipped to the screenshot -> cut from (8,0), 1984x1600, its long side shrunk to 1600.
+      const s = 1600 / 1984;
       const r3 = (v: number) => Math.round(v * 1000) / 1000;
       expect(big.crop.outline).toEqual([
-        [r3(64 * s), 0],
-        [r3(1664 * s), 0],
-        [r3(1664 * s), r3(1560 * s)],
-        [r3(64 * s), r3(1560 * s)],
+        [r3(192 * s), 0],
+        [r3(1792 * s), 0],
+        [r3(1792 * s), r3(1560 * s)],
+        [r3(192 * s), r3(1560 * s)],
       ]);
     });
 
@@ -596,8 +621,8 @@ describe("a card found on the frame: clicking its outline crops exactly the fram
     const shotRect = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
     const out = await cropDetectedCard(shotRect, SHOT, [g], { viewportWidth: 1000, createCanvas: cropFactory().createCanvas, shotPts: onShot.pts });
     expect(out.crop.source).toBe('video');
-    // The card's bounds in the frame are (995,500)..(1040,560): with the 4% margin, the crop is cut from (993,497).
-    expect(out.crop.outline).toEqual(framePts.map(([x, y]) => [x - 993, y - 497]));
+    // The card's bounds in the frame are (995,500)..(1040,560): with the 12% click margin (5.4, 7.2), the crop is cut from (989,492).
+    expect(out.crop.outline).toEqual(framePts.map(([x, y]) => [x - 989, y - 492]));
   });
 
   it('and so with object-fit: cover, where the frame handed over is the element\'s part of the picture', async () => {
@@ -616,10 +641,10 @@ describe("a card found on the frame: clicking its outline crops exactly the fram
     const shotRect = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
     const out = await cropDetectedCard(shotRect, SHOT, [g], { viewportWidth: 1000, createCanvas: cropFactory().createCanvas, shotPts: onShot.pts });
     expect(out.crop.source).toBe('video');
-    // native corners (920,400)..(960,456); the 4% margin puts the crop's origin at (918, 397)
+    // native corners (920,400)..(960,456); the 12% click margin (4.8, 6.7) puts the crop's origin at (915, 393)
     out.crop.outline!.forEach(([x, y], i) => {
-      expect(x).toBeCloseTo(pts[i][0] + 420 - 918, 2);
-      expect(y).toBeCloseTo(pts[i][1] - 397, 2);
+      expect(x).toBeCloseTo(pts[i][0] + 420 - 915, 2);
+      expect(y).toBeCloseTo(pts[i][1] - 393, 2);
     });
   });
 });

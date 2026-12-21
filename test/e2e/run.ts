@@ -12,6 +12,7 @@
 // --dpr=N (the board only): the browser at devicePixelRatio N, so the screenshot is N times the viewport
 //   (checked on the first card): the capture → outline → crop chain at Retina scale, end to end.
 // Real footage: npx tsx test/e2e/run.ts --real [--click [--fake-detect]] [--limit N] [--only cards|negatives] (see real.ts)
+// --no-build loads the existing build instead of building it first (as firefox.ts).
 // The first-run consent: every run starts on a fresh profile, so it first checks that the install
 //   opened the welcome page and that a scan before the consent opens its consent step (and leaves the
 //   page alone), then agrees through the E2E hook (duelLensDebug.grantConsent) and scans.
@@ -777,11 +778,14 @@ async function main() {
   if (storeImages && (process.argv.includes('--real') || process.argv.includes('--click'))) {
     throw new Error('--store-images applies to the board, dragging (not --real or --click)');
   }
-  execFileSync(
-    'node',
-    ['build.mjs', '--e2e', ...(opera ? ['--target', 'opera'] : []), ...(storeImages ? ['--no-remote-images'] : []), ...(process.env.DUEL_LENS_E2E_DIST ? ['--out', dist] : [])],
-    { cwd: root, stdio: 'inherit' },
-  );
+  // --no-build: load the existing build (as firefox.ts), e.g. one whose card detector was swapped for a candidate.
+  if (!process.argv.includes('--no-build')) {
+    execFileSync(
+      'node',
+      ['build.mjs', '--e2e', ...(opera ? ['--target', 'opera'] : []), ...(storeImages ? ['--no-remote-images'] : []), ...(process.env.DUEL_LENS_E2E_DIST ? ['--out', dist] : [])],
+      { cwd: root, stdio: 'inherit' },
+    );
+  }
   await mkdir(outDir, { recursive: true });
   const click = process.argv.includes('--click');
   const fake = process.argv.includes('--fake-detect');
