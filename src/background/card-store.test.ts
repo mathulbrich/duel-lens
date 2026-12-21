@@ -3,7 +3,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { trimCard, type ApiCard } from '../shared/cards';
 import type { CardRecord } from '../shared/types';
-import { ensureSeeded, getAllImageIds, getAllNames, getCards, getMeta, loadBundledCards, openDb, refreshIfChanged } from './card-store';
+import { ensureSeeded, getAllImageIds, getAllNames, getCards, getMeta, loadBundledCards, openDb, refreshGenesysPoints, refreshIfChanged, type GenesysListLimits } from './card-store';
 
 // Fresh in-memory database for every test, so seeding/refresh tests don't see each other's data.
 beforeEach(() => {
@@ -28,6 +28,12 @@ const darkHole: CardRecord = {
   race: 'Normal',
   imageIds: [53129443],
 };
+
+/**
+ * List limits for these few-card fixtures: the production ones (GENESYS_LIST_LIMITS) expect thousands of rows and
+ * are tested on their own ("with the production limits").
+ */
+const tiny: GenesysListLimits = { minRows: 1, minWithPoints: 1 };
 
 function loadBundled(cards: CardRecord[] = [potOfGreed, darkHole]) {
   return vi.fn().mockResolvedValue({ dbVersion: '1.0.0', updatedAt: '2026-01-01T00:00:00.000Z', cards });
@@ -180,7 +186,7 @@ describe('refreshIfChanged', () => {
   it('returns "unchanged" and never calls cardinfo when the version matches', async () => {
     await ensureSeeded(loadBundled());
     const fetchFn = fetchReturning([{ database_version: '1.0.0' }]);
-    const status = await refreshIfChanged(fetchFn as unknown as typeof fetch);
+    const status = await refreshIfChanged(fetchFn as unknown as typeof fetch, tiny);
     expect(status).toBe('unchanged');
     const calledUrls = fetchFn.mock.calls.map((c) => String(c[0]));
     expect(calledUrls.some((u) => u.includes('cardinfo'))).toBe(false);
@@ -190,7 +196,7 @@ describe('refreshIfChanged', () => {
   it('downloads, trims and replaces the cards on a version change, with their Genesys points, and returns "updated"', async () => {
     await ensureSeeded(loadBundled());
     const fetchFn = fetchReturning([{ database_version: '2.0.0' }], { data: [ashApi] });
-    const status = await refreshIfChanged(fetchFn as unknown as typeof fetch);
+    const status = await refreshIfChanged(fetchFn as unknown as typeof fetch, tiny);
     expect(status).toBe('updated');
     expect(await getCards([ashApi.id])).toEqual({ [ashApi.id]: { ...trimCard(ashApi), genesysPoints: 20 } });
     expect(await getCards([potOfGreed.id])).toEqual({}); // old data was replaced, not merged
@@ -206,7 +212,7 @@ describe('refreshIfChanged', () => {
   it('asks with plain GETs only (the URL alone), which the API answers cross-origin without host access', async () => {
     await ensureSeeded(loadBundled());
     const fetchFn = fetchReturning([{ database_version: '2.0.0' }], { data: [ashApi] });
-    expect(await refreshIfChanged(fetchFn as unknown as typeof fetch)).toBe('updated');
+    expect(await refreshIfChanged(fetchFn as unknown as typeof fetch, tiny)).toBe('updated');
     expect(fetchFn.mock.calls.map((c) => String(c[0]))).toEqual([
       'https://db.ygoprodeck.com/api/v7/checkDBVer.php',
       'https://db.ygoprodeck.com/api/v7/cardinfo.php?misc=yes',
@@ -218,7 +224,7 @@ describe('refreshIfChanged', () => {
   it('returns "failed" and keeps the old data on a network error', async () => {
     await ensureSeeded(loadBundled());
     const fetchFn = vi.fn().mockRejectedValue(new Error('offline'));
-    const status = await refreshIfChanged(fetchFn as unknown as typeof fetch);
+    const status = await refreshIfChanged(fetchFn as unknown as typeof fetch, tiny);
     expect(status).toBe('failed');
     expect(await getCards([potOfGreed.id])).toEqual({ [potOfGreed.id]: potOfGreed });
     expect(await getMeta()).toMatchObject({ dbVersion: '1.0.0', cardCount: 2 });
@@ -242,7 +248,7 @@ describe('refreshIfChanged', () => {
       await ensureSeeded(loadBundled([{ ...potOfGreed, genesysPoints: 30 }, darkHole]));
       const fetchFn = fetchReturning([{ database_version: '2.0.0' }], { data: [ashApi, potApi] }, genesysBody);
 
-      expect(await refreshIfChanged(fetchFn as unknown as typeof fetch)).toBe('updated');
+      expect(await refreshIfChanged(fetchFn as unknown as typeof fetch, tiny)).toBe('updated');
 
       expect(await getCards([ashApi.id, potApi.id, darkHole.id])).toEqual({
         [ashApi.id]: trimCard(ashApi), // a new card: no points stored for it
@@ -251,6 +257,234 @@ describe('refreshIfChanged', () => {
       expect(await getMeta()).toMatchObject({ dbVersion: '2.0.0', cardCount: 2 });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not get the Genesys points'), expect.anything());
     });
+  });
+});
+
+// The daily points refresh (the `refresh-genesys` alarm, index.ts): the Genesys list alone, merged into the stored
+// cards. Points change a few times a month, and only this list says so without a database version change.
+describe('refreshGenesysPoints', () => {
+  const GENESYS_URL = 'https://db.ygoprodeck.com/api/v7/cardinfo.php?format=genesys&misc=yes';
+  const genesys = (id: number, name: string, points: number) => ({ id, name, misc_info: [{ genesys_points: points }] });
+
+  /** A fetch answering the Genesys list only: `body` as JSON, a Response as it is, or an Error to throw. */
+  function genesysFetch(body: unknown) {
+    return vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (!url.includes('format=genesys')) throw new Error(`unexpected url ${url}`);
+      if (body instanceof Error) throw body;
+      return body instanceof Response ? body : new Response(JSON.stringify(body), { status: 200 });
+    });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('sets new points, removes the points of a card no longer on the list, and leaves the other fields alone', async () => {
+    await ensureSeeded(loadBundled([{ ...potOfGreed, genesysPoints: 30 }, darkHole]));
+    const fetchFn = genesysFetch({ data: [genesys(potOfGreed.id, potOfGreed.name, 0), genesys(darkHole.id, darkHole.name, 8)] });
+
+    expect(await refreshGenesysPoints(fetchFn as unknown as typeof fetch, tiny)).toBe('updated');
+
+    expect(await getCards([potOfGreed.id, darkHole.id])).toEqual({
+      [potOfGreed.id]: potOfGreed, // its points are gone, the rest as it was
+      [darkHole.id]: { ...darkHole, genesysPoints: 8 },
+    });
+    expect(await getMeta()).toMatchObject({ dbVersion: '1.0.0', cardCount: 2 }); // not a card list update
+    expect(fetchFn.mock.calls).toEqual([[GENESYS_URL]]); // the one request, a plain GET (no init)
+  });
+
+  it('records when the points were last refreshed', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-19T10:00:00.000Z'), toFake: ['Date'] });
+    await ensureSeeded(loadBundled());
+    const fetchFn = genesysFetch({ data: [genesys(darkHole.id, darkHole.name, 8)] });
+
+    await refreshGenesysPoints(fetchFn as unknown as typeof fetch, tiny);
+
+    expect((await getMeta()).genesysUpdatedAt).toBe('2026-12-19T10:00:00.000Z');
+    vi.useRealTimers();
+  });
+
+  it('returns "unchanged" when no card\'s points differ, and still records the check', async () => {
+    await ensureSeeded(loadBundled([{ ...potOfGreed, genesysPoints: 30 }, darkHole]));
+    const fetchFn = genesysFetch({ data: [genesys(potOfGreed.id, potOfGreed.name, 30), genesys(darkHole.id, darkHole.name, 0)] });
+
+    expect(await refreshGenesysPoints(fetchFn as unknown as typeof fetch, tiny)).toBe('unchanged');
+
+    expect(await getCards([potOfGreed.id])).toEqual({ [potOfGreed.id]: { ...potOfGreed, genesysPoints: 30 } });
+    expect((await getMeta()).genesysUpdatedAt).toBeDefined();
+  });
+
+  // The same guards as the weekly refresh's withGenesysPoints: a bad answer never wipes the points stored.
+  it.each([
+    ['a network error', new Error('offline')],
+    ['an HTTP error', new Response('Service Unavailable', { status: 503 })],
+    ['an answer without a card list', { error: 'No card matching your query was found in the database.' }],
+    ['an answer that gives no card any points (a changed format)', { data: [genesys(potOfGreed.id, potOfGreed.name, 0)] }],
+  ])('(%s) returns "failed" and keeps the points stored', async (_, body) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await ensureSeeded(loadBundled([{ ...potOfGreed, genesysPoints: 30 }, darkHole]));
+
+    expect(await refreshGenesysPoints(genesysFetch(body) as unknown as typeof fetch, tiny)).toBe('failed');
+
+    expect(await getCards([potOfGreed.id])).toEqual({ [potOfGreed.id]: { ...potOfGreed, genesysPoints: 30 } });
+    expect((await getMeta()).genesysUpdatedAt).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Genesys points'), expect.anything());
+  });
+
+  it('removes the points of a card the list omits altogether (not given 0): the list covers every card', async () => {
+    await ensureSeeded(loadBundled([{ ...potOfGreed, genesysPoints: 30 }, darkHole]));
+    const fetchFn = genesysFetch({ data: [genesys(darkHole.id, darkHole.name, 8)] });
+
+    expect(await refreshGenesysPoints(fetchFn as unknown as typeof fetch, tiny)).toBe('updated');
+
+    expect(await getCards([potOfGreed.id, darkHole.id])).toEqual({ [potOfGreed.id]: potOfGreed, [darkHole.id]: { ...darkHole, genesysPoints: 8 } });
+  });
+
+  // A list that covers every card is what makes an omitted card lose its points, so a list that plainly doesn't
+  // (cut short, a partial answer) must not be merged: it would wipe the points of every card it leaves out, and a
+  // daily run meets such an answer seven times as often as the weekly one did. Two signs, checked before any write.
+  describe('completeness guard', () => {
+    const thirdCard: CardRecord = { ...darkHole, id: 1, name: 'Monster Reborn', imageIds: [1] };
+    const threeWithPoints = [{ ...potOfGreed, genesysPoints: 30 }, { ...darkHole, genesysPoints: 8 }, { ...thirdCard, genesysPoints: 5 }];
+
+    it('with the production limits, a list of a few rows is a bad answer, whatever it says', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await ensureSeeded(loadBundled([{ ...potOfGreed, genesysPoints: 30 }, darkHole]));
+      const fetchFn = genesysFetch({ data: [genesys(potOfGreed.id, potOfGreed.name, 30), genesys(darkHole.id, darkHole.name, 8)] });
+
+      expect(await refreshGenesysPoints(fetchFn as unknown as typeof fetch)).toBe('failed');
+
+      expect(await getCards([potOfGreed.id, darkHole.id])).toEqual({ [potOfGreed.id]: { ...potOfGreed, genesysPoints: 30 }, [darkHole.id]: darkHole });
+    });
+
+    it('a list with fewer rows than a whole one has leaves every stored point in place, even with a valid row', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await ensureSeeded(loadBundled(threeWithPoints));
+      const fetchFn = genesysFetch({ data: [genesys(potOfGreed.id, potOfGreed.name, 31), genesys(darkHole.id, darkHole.name, 8)] });
+
+      expect(await refreshGenesysPoints(fetchFn as unknown as typeof fetch, { minRows: 3, minWithPoints: 1 })).toBe('failed');
+
+      expect(await getCards([potOfGreed.id, darkHole.id, thirdCard.id])).toEqual({
+        [potOfGreed.id]: { ...potOfGreed, genesysPoints: 30 }, // not even the valid row's new value
+        [darkHole.id]: { ...darkHole, genesysPoints: 8 },
+        [thirdCard.id]: { ...thirdCard, genesysPoints: 5 },
+      });
+      expect((await getMeta()).genesysUpdatedAt).toBeUndefined();
+    });
+
+    it('a list that gives points to fewer than half the cards that have them leaves every stored point in place', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await ensureSeeded(loadBundled(threeWithPoints));
+      const fetchFn = genesysFetch({ data: [genesys(potOfGreed.id, potOfGreed.name, 30)] }); // one of three: the rest cut off
+
+      expect(await refreshGenesysPoints(fetchFn as unknown as typeof fetch, tiny)).toBe('failed');
+
+      expect(await getCards([darkHole.id, thirdCard.id])).toEqual({ [darkHole.id]: { ...darkHole, genesysPoints: 8 }, [thirdCard.id]: { ...thirdCard, genesysPoints: 5 } });
+    });
+
+    it('a list that keeps points on at least half of them is whole enough: the others lose theirs', async () => {
+      await ensureSeeded(loadBundled(threeWithPoints));
+      const fetchFn = genesysFetch({ data: [genesys(potOfGreed.id, potOfGreed.name, 30), genesys(darkHole.id, darkHole.name, 8)] });
+
+      expect(await refreshGenesysPoints(fetchFn as unknown as typeof fetch, tiny)).toBe('updated');
+
+      expect(await getCards([thirdCard.id])).toEqual({ [thirdCard.id]: thirdCard });
+    });
+
+    it('with nothing stored, the list must give points to the floor of cards', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await ensureSeeded(loadBundled([potOfGreed, darkHole]));
+      const fetchFn = genesysFetch({ data: [genesys(potOfGreed.id, potOfGreed.name, 30), genesys(darkHole.id, darkHole.name, 0)] });
+
+      expect(await refreshGenesysPoints(fetchFn as unknown as typeof fetch, { minRows: 1, minWithPoints: 2 })).toBe('failed');
+      expect(await refreshGenesysPoints(fetchFn as unknown as typeof fetch, { minRows: 1, minWithPoints: 1 })).toBe('updated');
+    });
+
+    // The weekly refresh's merge (withGenesysPoints) is guarded the same way: the new cards keep the points stored.
+    it('guards the weekly refresh too: a short list leaves the new cards with the points stored', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await ensureSeeded(loadBundled(threeWithPoints));
+      const potApi: ApiCard = { id: potOfGreed.id, name: potOfGreed.name, type: 'Spell Card', frameType: 'spell', desc: 'Draw 2 cards.', race: 'Normal', card_images: [{ id: potOfGreed.id }] };
+      const holeApi: ApiCard = { ...potApi, id: darkHole.id, name: darkHole.name, card_images: [{ id: darkHole.id }] };
+      const fetchFn = vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.includes('checkDBVer')) return new Response(JSON.stringify([{ database_version: '2.0.0' }]), { status: 200 });
+        if (url.includes('format=genesys')) return new Response(JSON.stringify({ data: [genesys(potOfGreed.id, potOfGreed.name, 31)] }), { status: 200 });
+        return new Response(JSON.stringify({ data: [potApi, holeApi] }), { status: 200 });
+      });
+
+      expect(await refreshIfChanged(fetchFn as unknown as typeof fetch, tiny)).toBe('updated');
+
+      expect(await getCards([potOfGreed.id, darkHole.id])).toEqual({
+        [potOfGreed.id]: { ...trimCard(potApi), genesysPoints: 30 }, // the stored points, not the short list's
+        [darkHole.id]: { ...trimCard(holeApi), genesysPoints: 8 },
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not get the Genesys points'), expect.anything());
+    });
+  });
+
+  it('waits for a card refresh in flight, so the two never write the store at once', async () => {
+    await ensureSeeded(loadBundled());
+    let sendCards!: () => void;
+    const cardsSent = new Promise<void>((resolve) => (sendCards = resolve));
+    const potApi: ApiCard = { id: potOfGreed.id, name: potOfGreed.name, type: 'Spell Card', frameType: 'spell', desc: 'Draw 2 cards.', race: 'Normal', card_images: [{ id: potOfGreed.id }] };
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('checkDBVer')) return new Response(JSON.stringify([{ database_version: '2.0.0' }]), { status: 200 });
+      if (url.includes('format=genesys')) return new Response(JSON.stringify({ data: [genesys(potOfGreed.id, potOfGreed.name, 30)] }), { status: 200 });
+      await cardsSent; // the card list takes its time
+      return new Response(JSON.stringify({ data: [potApi] }), { status: 200 });
+    });
+
+    const weekly = refreshIfChanged(fetchFn as unknown as typeof fetch, tiny);
+    const daily = refreshGenesysPoints(fetchFn as unknown as typeof fetch, tiny);
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(2)); // the version and the card list: the daily one waits
+    expect(fetchFn.mock.calls.map((c) => String(c[0]))).toEqual(['https://db.ygoprodeck.com/api/v7/checkDBVer.php', 'https://db.ygoprodeck.com/api/v7/cardinfo.php?misc=yes']);
+
+    sendCards();
+    expect(await weekly).toBe('updated');
+    expect(await daily).toBe('unchanged'); // the weekly refresh had just stored the same points
+    expect(fetchFn.mock.calls.filter((c) => String(c[0]).includes('format=genesys'))).toHaveLength(2);
+    expect(await getCards([potOfGreed.id])).toEqual({ [potOfGreed.id]: { ...trimCard(potApi), genesysPoints: 30 } });
+  });
+
+  it('makes a card refresh wait for a points refresh in flight, the other way round', async () => {
+    await ensureSeeded(loadBundled([{ ...potOfGreed, genesysPoints: 30 }, darkHole]));
+    let sendList!: () => void;
+    const listSent = new Promise<void>((resolve) => (sendList = resolve));
+    const fetchFn = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('format=genesys')) {
+        await listSent; // the daily list takes its time
+        return new Response(JSON.stringify({ data: [genesys(potOfGreed.id, potOfGreed.name, 30), genesys(darkHole.id, darkHole.name, 8)] }), { status: 200 });
+      }
+      if (url.includes('checkDBVer')) return new Response(JSON.stringify([{ database_version: '1.0.0' }]), { status: 200 });
+      throw new Error(`unexpected url ${url}`);
+    });
+
+    const daily = refreshGenesysPoints(fetchFn as unknown as typeof fetch, tiny);
+    const weekly = refreshIfChanged(fetchFn as unknown as typeof fetch, tiny);
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+    expect(fetchFn.mock.calls.map((c) => String(c[0]))).toEqual([GENESYS_URL]); // the weekly one has not asked for the version yet
+
+    sendList();
+    expect(await daily).toBe('updated');
+    expect(await weekly).toBe('unchanged');
+    expect(await getCards([darkHole.id])).toEqual({ [darkHole.id]: { ...darkHole, genesysPoints: 8 } });
+  });
+
+  it('a failed refresh does not stop the next one, which completes with its own result', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await ensureSeeded(loadBundled([{ ...potOfGreed, genesysPoints: 30 }, darkHole]));
+    const okFetch = genesysFetch({ data: [genesys(potOfGreed.id, potOfGreed.name, 30), genesys(darkHole.id, darkHole.name, 8)] });
+
+    const first = refreshGenesysPoints(genesysFetch(new Error('offline')) as unknown as typeof fetch, tiny);
+    const second = refreshGenesysPoints(okFetch as unknown as typeof fetch, tiny);
+
+    expect(await first).toBe('failed');
+    expect(await second).toBe('updated');
+    expect(await getCards([darkHole.id])).toEqual({ [darkHole.id]: { ...darkHole, genesysPoints: 8 } });
   });
 });
 
@@ -279,6 +513,35 @@ describe('ensureSeeded on a store seeded before Genesys points existed', () => {
     expect(await getMeta()).toMatchObject({ dbVersion: '2.0.0', cardCount: 2 });
     await ensureSeeded(load);
     expect(load).toHaveBeenCalledTimes(1); // once: later calls stay a no-op
+  });
+
+  // At worker start, the backfill and the daily points refresh can run together. The backfill must wait for the
+  // refresh (card-store.ts oneRefreshAtATime): reading its "done" flag before the refresh commits, it would later
+  // put the bundle's points back on a card the refresh had just taken them from.
+  it("waits for a points refresh in flight, so it never puts the bundle's points back on a card the refresh took them from", async () => {
+    await earlierStore([{ ...potOfGreed, genesysPoints: 30 }, darkHole]); // an earlier version's store, the flag unset
+    let sendList!: () => void;
+    const listSent = new Promise<void>((resolve) => (sendList = resolve));
+    const fetchFn = vi.fn(async () => {
+      await listSent;
+      return new Response(JSON.stringify({ data: [{ id: potOfGreed.id, name: potOfGreed.name, misc_info: [{ genesys_points: 0 }] }, { id: darkHole.id, name: darkHole.name, misc_info: [{ genesys_points: 8 }] }] }), { status: 200 });
+    });
+    let sendBundle!: () => void;
+    const bundleSent = new Promise<void>((resolve) => (sendBundle = resolve));
+    const load = vi.fn(async () => {
+      await bundleSent; // the bundle takes its time to load
+      return { dbVersion: '1.0.0', updatedAt: '2026-01-01T00:00:00.000Z', cards: [{ ...potOfGreed, genesysPoints: 30 }, darkHole] };
+    });
+
+    const refresh = refreshGenesysPoints(fetchFn as unknown as typeof fetch, tiny);
+    const seeded = ensureSeeded(load);
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+    sendList();
+    expect(await refresh).toBe('updated'); // Pot of Greed lost its points
+    sendBundle();
+    await seeded;
+
+    expect(await getCards([potOfGreed.id, darkHole.id])).toEqual({ [potOfGreed.id]: potOfGreed, [darkHole.id]: { ...darkHole, genesysPoints: 8 } });
   });
 });
 

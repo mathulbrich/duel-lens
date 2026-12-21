@@ -11,6 +11,7 @@ vi.mock('./card-store', () => ({
   ensureSeeded: vi.fn().mockResolvedValue(undefined),
   loadBundledCards: vi.fn(),
   refreshIfChanged: vi.fn().mockResolvedValue('unchanged'),
+  refreshGenesysPoints: vi.fn().mockResolvedValue('unchanged'),
 }));
 vi.mock('./index-update', () => ({ runIndexUpdate: vi.fn(), runIndexUpdateIfStale: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('./offscreen-client', () => ({ OFFSCREEN_IDLE_ALARM: 'close-idle-offscreen', closeOffscreenIfIdle: vi.fn(), warmLiveOffscreen: vi.fn() }));

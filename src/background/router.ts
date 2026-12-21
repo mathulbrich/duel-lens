@@ -56,6 +56,7 @@ export interface RouterDeps {
     getAllNames: () => Promise<{ id: number; name: string }[]>;
     getMeta: () => Promise<{ dbVersion?: string; updatedAt?: string; cardCount: number }>;
     refreshIfChanged: () => Promise<'updated' | 'unchanged' | 'failed'>;
+    refreshGenesysPoints: () => Promise<'updated' | 'unchanged' | 'failed'>;
     ensureSeeded: (loadBundled: () => Promise<{ dbVersion: string; updatedAt: string; cards: CardRecord[] }>) => Promise<void>;
   };
   imageCache: {
@@ -166,6 +167,7 @@ const defaultDeps: RouterDeps = {
     getAllNames: cardStoreModule.getAllNames,
     getMeta: cardStoreModule.getMeta,
     refreshIfChanged: () => cardStoreModule.refreshIfChanged(),
+    refreshGenesysPoints: () => cardStoreModule.refreshGenesysPoints(),
     ensureSeeded: cardStoreModule.ensureSeeded,
   },
   // In the crop build (`--no-remote-images`), the image cache and the artwork downloads are referenced
@@ -691,7 +693,11 @@ export async function handleMessage(
         if (status === 'updated' && deps.remoteImages) {
           void deps.indexUpdate.run().catch((err) => console.error('Duel Lens: index update failed', err));
         }
-        return status === 'failed'
+        if (status === 'failed') return { ok: false, error: t('bg_check_updates_failed') } satisfies OkResponse;
+        // The Genesys points change between database versions (card-store.ts refreshGenesysPoints), so an unchanged
+        // version still gets today's points. A replaced card list came with them: no second download of the list.
+        const points = status === 'unchanged' ? await deps.cardStore.refreshGenesysPoints() : 'updated';
+        return points === 'failed'
           ? ({ ok: false, error: t('bg_check_updates_failed') } satisfies OkResponse)
           : ({ ok: true } satisfies OkResponse);
       } catch (err) {

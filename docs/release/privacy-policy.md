@@ -10,6 +10,8 @@
 >
 > **Updated 2026-10-30 (CARD-REPORTS, UPDATE-CHECK):** card reports through Duel Lens's report service (section 3.3, the summary, section 5's contextMenus row), and the daily update check of a copy installed by hand (section 3.5; "Nothing else" is now 3.6). Effective date 30 October 2026. Appendix D changed: the hosted copy (the public gist) needs the new text.
 >
+> **Updated 2026-12-19 (GENESYS DAILY):** the Genesys points are refreshed once a day on their own (section 3.1's card data bullet, the summary table's card database row, section 5's alarms row). Effective date 19 December 2026. Appendix D changed: the hosted copy (the public gist) needs the new text.
+
 > **Updated 2026-11-07 (LIVE CHECK, 0.10.0):** Live check's paragraph in section 1 (optional, off until turned on; it asks for the optional access to every site; it reads only where the pointer rests: a video's frames, playing or paused, or a picture's pixels, or a screenshot of the visible tab when the page doesn't allow that; in memory only, nothing sent; the list lasts until the tab closes), and the activeTab, scripting, contextMenus and optional host permission rows of section 5. Effective date 7 November 2026. Appendix D changed: the hosted copy (the public gist) needs the new text.
 
 > **What to host (decision D5): Appendix D, word for word.** It is the text a store build shows on its bundled privacy page (`privacy.html`), so the public URL and the extension say the same thing. Put the heading "Duel Lens privacy policy" above it.
@@ -30,7 +32,7 @@
 > 2. Check that it still matches the build you ship. **Appendix A** lists the code behind every statement.
 > 3. If you ever roll back to the crop build (`--no-remote-images`), host that build's text instead. Appendix D says how to print it.
 
-**Effective date:** 7 November 2026
+**Effective date:** 19 December 2026
 **Applies to:** the Duel Lens extension for Google Chrome, version 0.9.0 and later, and for Mozilla Firefox
 **Contact:** mathulbrich@gmail.com
 
@@ -77,7 +79,7 @@ Duel Lens stores the following in your browser's storage for the extension. Your
 | **Current card** | Which history entry the side panel shows | Until you close your browser | Automatic |
 | **Settings** | Whether the AI check is on, the Claude model chosen, how cards are shown (such as the card text language), whether corrections are saved, and the debug setting | Until you change them | Options, or uninstall |
 | **Anthropic API key** (only if you add one) | The key you paste in Options | Until you delete it | Clear the key field in Options, or uninstall |
-| **Card database** | Card names, text and statistics from YGOPRODeck | Replaced when YGOPRODeck publishes an update (checked weekly) | Uninstall |
+| **Card database** | Card names, text and statistics from YGOPRODeck, with each card's Genesys points | Replaced when YGOPRODeck publishes an update (checked weekly); the Genesys points are refreshed daily | Uninstall |
 | **Card text in another language** (only if you choose one) | The names and text of the cards in the language you chose in Options, from YGOPRODeck | Replaced when YGOPRODeck publishes an update (checked weekly). Choosing English in Options removes it. | Options, or uninstall |
 | **Card images** | Pictures of the cards Duel Lens has shown you, downloaded from YGOPRODeck | The latest 1,500 pictures. Older ones are removed automatically. | Uninstall |
 | **New cards' artwork index** | Numeric "fingerprints" of new cards' artwork, computed on your computer, plus technical records of the last update | Until you uninstall | Uninstall |
@@ -98,7 +100,7 @@ Duel Lens gets its card information from YGOPRODeck (<https://ygoprodeck.com/>),
 - **Card data.**
   - Once a week, and when you press **Check for updates now** in Options, it asks YGOPRODeck (`db.ygoprodeck.com`) whether the card database has changed.
   - If it has, it downloads the updated card list.
-  - With the card list, it downloads the list of Genesys points: how many points each card costs in the Genesys format.
+  - With the card list, and on its own once a day, it downloads the list of Genesys points: how many points each card costs in the Genesys format.
 - **Card text in another language** (only if you choose one).
   - When you choose a language other than English in Options, it downloads the names and text of the cards in that language from `db.ygoprodeck.com`, once.
   - After the weekly check, it downloads them again only if the card database has changed.
@@ -181,7 +183,7 @@ Because the rest of your data never reaches us, we can't look at it, export it o
 | offscreen (Chrome) | To run the recognition models in a hidden extension page. Firefox has no such page, so there they run in Duel Lens's background page, and the Firefox version doesn't ask for this permission |
 | storage, unlimitedStorage | To keep your settings, the optional Anthropic API key, the scan history, the card database, card pictures, the artwork index and your wrong-card corrections on your computer |
 | sidePanel (Chrome) | To show the scanned card and your history in Chrome's side panel. In Firefox, the same page opens in Firefox's sidebar, which needs no permission |
-| alarms | For the weekly card-data check, and to close the recognition engine when it's idle |
+| alarms | For the weekly card-data check, the daily Genesys points check, and to close the recognition engine when it's idle |
 | contextMenus | To put "Find a card by name…" and "Live check" in the menu of Duel Lens's toolbar icon |
 | Access to `images.ygoprodeck.com` | To download card pictures and new cards' artwork (section 3.1) |
 | Optional access to `api.anthropic.com` | Only for the AI check, and requested only when you turn it on (section 3.2) |
@@ -229,7 +231,7 @@ Line numbers are as of 2026-09-29 around 06:05 and will move; the function and c
 | The latest 300 scans; Clear history | `background/history.ts:10`: `MAX_HISTORY = 300`; `addEntry`, `clearHistory`; `sidepanel/app.tsx:132-133`, `onClearHistory` |
 | Current card until the browser closes | `background/history.ts` (about line 115): `setCurrent` → `chrome.storage.session` |
 | Settings in local storage, restricted to trusted contexts where the browser can; the API key and the scan history in Duel Lens's own database | `background/settings.ts` (key `settings`, `chrome.storage.local`, without the API key); `background/index.ts`: `chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })` where the browser has it (Chrome; Firefox has none); `background/secure-store.ts`: IndexedDB `duel-lens-private` (`apiKey`, `history`, `thumb:<id>`), the extension origin's database, which content scripts can't open in Chrome or Firefox; `migrateLegacyStorage` moves 0.9.2's copies out of `chrome.storage.local` at every start; `options/app.tsx`: `onApiKeyInput` → `setSettings` |
-| Card database in IndexedDB, weekly check, Genesys points with the card list | `background/card-store.ts:15-18` (`CHECK_VERSION_URL`, `CARD_INFO_URL`, `GENESYS_URL`), `:66-79` (`openDb`, database `duel-lens`), `:227-290` (`refreshIfChanged`: the version check, then the card list, then `withGenesysPoints`); `background/index.ts:13-14`, `:47-52`, `:66-82` (`REFRESH_ALARM`, every `WEEKLY_MINUTES`); `background/router.ts:369`, case `refresh-cards` ("Check for updates now") |
+| Card database in IndexedDB, weekly check, Genesys points with the card list and daily on their own (`refreshGenesysPoints`, alarm `refresh-genesys`) | `background/card-store.ts:15-18` (`CHECK_VERSION_URL`, `CARD_INFO_URL`, `GENESYS_URL`), `:66-79` (`openDb`, database `duel-lens`), `:227-290` (`refreshIfChanged`: the version check, then the card list, then `withGenesysPoints`); `background/index.ts:13-14`, `:47-52`, `:66-82` (`REFRESH_ALARM`, every `WEEKLY_MINUTES`); `background/router.ts:369`, case `refresh-cards` ("Check for updates now") |
 | Card text in another language: downloaded only when chosen, from `db.ygoprodeck.com`, kept on the computer, refreshed with the weekly check, removed by choosing English | `shared/card-languages.ts`: `CARD_LANGUAGES`, `cardLanguageUrl` (`cardinfo.php?language=<code>`: the request names only the language). `background/card-text.ts`: `setCardLanguage` (Options' "Card text language" select; a language other than English downloads its pack, stores it, and only then saves `display.cardLanguage`; English saves 'en' and calls `clearPack`), `installPack` (database `duel-lens-card-text`: each card's id, name and text only), `refreshCardText` (run after the weekly refresh, `background/index.ts`: downloads again only when `checkDBVer.php`'s version changed). `background/router.ts`, `inCardLanguage`: only the recognize and get-cards answers are translated; ask-ai reads the English card store. A plain GET; YGOPRODeck answers `Access-Control-Allow-Origin: *`, so no host permission (curl, 2026-10-09). |
 | No website access is needed for the card data | YGOPRODeck's API answers `Access-Control-Allow-Origin: *`: checked with curl and with a real build that has no host permissions (`.superpowers/sdd/2026-09-28-duel-lens-v1/compliance-report.md`, "Decisions I took", 1); the Genesys list too (curl, 2026-09-29). `background/card-store.test.ts:202-215`: the refresh's three requests are plain GETs only (no headers, no credentials), which need no preflight. `build.mjs:131-144`: only builds with remote images (and the E2E build) get `host_permissions`. |
 | Card images downloaded once and kept, the latest 1,500 (builds with remote images only) | `background/image-cache.ts`: `CACHE_NAME = 'card-images-v1'`, `imageUrl` (`cards/` and `cards_small/`), `getImageDataUrl` (`cache.match`, then `fetch`, then `cache.put`), then `evictOldest`: past `MAX_CACHED_IMAGES = 1500`, the oldest go first, in the order they were added (security review I3). `src/legal/policy.test.ts` fails if the policy's number and `MAX_CACHED_IMAGES` differ. `background/router.ts:106` wires it only when `__DUEL_LENS_REMOTE_IMAGES__` is on. |
@@ -331,7 +333,7 @@ npx tsx -e "globalThis.__DUEL_LENS_REMOTE_IMAGES__ = true; globalThis.__DUEL_LEN
 ```
 
 ```markdown
-**Effective date:** 7 November 2026
+**Effective date:** 19 December 2026
 **Applies to:** the Duel Lens extension for Google Chrome, version 0.9.0 and later, and for Mozilla Firefox
 **Contact:** mathulbrich@gmail.com
 
@@ -378,7 +380,7 @@ Duel Lens stores the following in your browser's storage for the extension. Your
 | **Current card** | Which history entry the side panel shows | Until you close your browser | Automatic |
 | **Settings** | Whether the AI check is on, the Claude model chosen, how cards are shown (such as the card text language), whether corrections are saved, and the debug setting | Until you change them | Options, or uninstall |
 | **Anthropic API key** (only if you add one) | The key you paste in Options | Until you delete it | Clear the key field in Options, or uninstall |
-| **Card database** | Card names, text and statistics from YGOPRODeck | Replaced when YGOPRODeck publishes an update (checked weekly) | Uninstall |
+| **Card database** | Card names, text and statistics from YGOPRODeck, with each card's Genesys points | Replaced when YGOPRODeck publishes an update (checked weekly); the Genesys points are refreshed daily | Uninstall |
 | **Card text in another language** (only if you choose one) | The names and text of the cards in the language you chose in Options, from YGOPRODeck | Replaced when YGOPRODeck publishes an update (checked weekly). Choosing English in Options removes it. | Options, or uninstall |
 | **Card images** | Pictures of the cards Duel Lens has shown you, downloaded from YGOPRODeck | The latest 1,500 pictures. Older ones are removed automatically. | Uninstall |
 | **New cards' artwork index** | Numeric "fingerprints" of new cards' artwork, computed on your computer, plus technical records of the last update | Until you uninstall | Uninstall |
@@ -398,7 +400,7 @@ Duel Lens gets its card information from YGOPRODeck (<https://ygoprodeck.com/>),
 - **Card data.**
   - Once a week, and when you press **Check for updates now** in Options, it asks YGOPRODeck (`db.ygoprodeck.com`) whether the card database has changed.
   - If it has, it downloads the updated card list.
-  - With the card list, it downloads the list of Genesys points: how many points each card costs in the Genesys format.
+  - With the card list, and on its own once a day, it downloads the list of Genesys points: how many points each card costs in the Genesys format.
 - **Card text in another language** (only if you choose one).
   - When you choose a language other than English in Options, it downloads the names and text of the cards in that language from `db.ygoprodeck.com`, once.
   - After the weekly check, it downloads them again only if the card database has changed.
@@ -481,7 +483,7 @@ Because the rest of your data never reaches us, we can't look at it, export it o
 | offscreen (Chrome) | To run the recognition models in a hidden extension page. Firefox has no such page, so there they run in Duel Lens's background page, and the Firefox version doesn't ask for this permission |
 | storage, unlimitedStorage | To keep your settings, the optional Anthropic API key, the scan history, the card database, card pictures, the artwork index and your wrong-card corrections on your computer |
 | sidePanel (Chrome) | To show the scanned card and your history in Chrome's side panel. In Firefox, the same page opens in Firefox's sidebar, which needs no permission |
-| alarms | For the weekly card-data check, and to close the recognition engine when it's idle |
+| alarms | For the weekly card-data check, the daily Genesys points check, and to close the recognition engine when it's idle |
 | contextMenus | To put "Find a card by name…" and "Live check" in the menu of Duel Lens's toolbar icon |
 | Access to `images.ygoprodeck.com` | To download card pictures and new cards' artwork (section 3.1) |
 | Optional access to `api.anthropic.com` | Only for the AI check, and requested only when you turn it on (section 3.2) |

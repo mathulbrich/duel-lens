@@ -55,6 +55,7 @@ function makeDeps(overrides: {
       getAllNames: vi.fn().mockResolvedValue([]),
       getMeta: vi.fn().mockResolvedValue({ cardCount: 0 }),
       refreshIfChanged: vi.fn().mockResolvedValue('unchanged'),
+      refreshGenesysPoints: vi.fn().mockResolvedValue('unchanged'),
       ensureSeeded: vi.fn().mockResolvedValue(undefined),
       ...overrides.cardStore,
     },
@@ -1376,6 +1377,39 @@ describe('refresh-cards', () => {
 
   it('reports the failure reason when the check fails', async () => {
     const deps = makeDeps({ cardStore: { refreshIfChanged: vi.fn().mockResolvedValue('failed') } });
+    expect(await handleMessage({ type: 'refresh-cards' }, sender, deps)).toEqual({
+      ok: false,
+      error: 'Could not check for card updates.',
+    });
+  });
+
+  // The Genesys points change between database versions (card-store.ts refreshGenesysPoints): "Check for updates
+  // now" refreshes them too, after the version check, so the button gives today's points, not the daily alarm's.
+  it('refreshes the Genesys points after an unchanged version check, and reports ok', async () => {
+    const refreshGenesysPoints = vi.fn().mockResolvedValue('updated');
+    const deps = makeDeps({ cardStore: { refreshIfChanged: vi.fn().mockResolvedValue('unchanged'), refreshGenesysPoints } });
+    expect(await handleMessage({ type: 'refresh-cards' }, sender, deps)).toEqual({ ok: true });
+    expect(refreshGenesysPoints).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not ask for the Genesys list again when the card list was just replaced (it came with the points)', async () => {
+    const refreshGenesysPoints = vi.fn().mockResolvedValue('unchanged');
+    const deps = makeDeps({ cardStore: { refreshIfChanged: vi.fn().mockResolvedValue('updated'), refreshGenesysPoints } });
+    await handleMessage({ type: 'refresh-cards' }, sender, deps);
+    expect(refreshGenesysPoints).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for the Genesys list when the version check failed', async () => {
+    const refreshGenesysPoints = vi.fn().mockResolvedValue('unchanged');
+    const deps = makeDeps({ cardStore: { refreshIfChanged: vi.fn().mockResolvedValue('failed'), refreshGenesysPoints } });
+    await handleMessage({ type: 'refresh-cards' }, sender, deps);
+    expect(refreshGenesysPoints).not.toHaveBeenCalled();
+  });
+
+  it('reports the failure when the points could not be refreshed', async () => {
+    const deps = makeDeps({
+      cardStore: { refreshIfChanged: vi.fn().mockResolvedValue('unchanged'), refreshGenesysPoints: vi.fn().mockResolvedValue('failed') },
+    });
     expect(await handleMessage({ type: 'refresh-cards' }, sender, deps)).toEqual({
       ok: false,
       error: 'Could not check for card updates.',

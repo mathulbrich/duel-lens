@@ -20,6 +20,7 @@ vi.mock('./card-store', () => ({
   ensureSeeded: vi.fn().mockResolvedValue(undefined),
   loadBundledCards: vi.fn(),
   refreshIfChanged: vi.fn().mockResolvedValue('unchanged'),
+  refreshGenesysPoints: vi.fn().mockResolvedValue('unchanged'),
 }));
 // `./index-update` is mocked for the onInstalled/onStartup/onAlarm tests below, so they can
 // check *whether* an index update was triggered without exercising a real run
@@ -280,6 +281,37 @@ describe('onInstalled', () => {
     await vi.waitFor(() => expect(chrome.alarms.create).toHaveBeenCalledWith('refresh-cards', { when: 9_060_000, periodInMinutes: 7 * 24 * 60 }));
   });
 
+  // The Genesys points change a few times a month without a database version change, so they get their own
+  // daily alarm, armed and re-armed the same way as the weekly one (its own due time, so a lost one is re-created
+  // for when it was due).
+  it('creates the daily Genesys points alarm at worker start when none exists, due a day from now', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    await import('./index');
+
+    expect(chrome.alarms.get).toHaveBeenCalledWith('refresh-genesys');
+    const day = 24 * 60;
+    await vi.waitFor(() => expect(chrome.alarms.create).toHaveBeenCalledWith('refresh-genesys', { when: 1_000_000 + day * 60_000, periodInMinutes: day }));
+    expect(chrome.storage.local.set).toHaveBeenCalledWith({ genesysDueAt: 1_000_000 + day * 60_000 });
+  });
+
+  it('re-creates a lost Genesys points alarm for when it was due', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    (chrome.storage.local.get as Mock).mockImplementation(async (key: string) => (key === 'genesysDueAt' ? { genesysDueAt: 5_000_000 } : {}));
+    await import('./index');
+
+    await vi.waitFor(() => expect(chrome.alarms.create).toHaveBeenCalledWith('refresh-genesys', { when: 5_000_000, periodInMinutes: 24 * 60 }));
+    expect(chrome.storage.local.set).not.toHaveBeenCalledWith(expect.objectContaining({ genesysDueAt: expect.anything() }));
+  });
+
+  it('reports a refused alarm in its own diagnostic, not as an unhandled rejection', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    (chrome.alarms.create as Mock).mockRejectedValue(new Error('no alarms here'));
+    await import('./index');
+
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith('Duel Lens: failed to check the refresh-cards alarm', expect.any(Error)));
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith('Duel Lens: failed to check the refresh-genesys alarm', expect.any(Error)));
+  });
+
   it('does not reset an already-scheduled alarm (a Chrome update, a worker waking up)', async () => {
     (chrome.alarms.get as Mock).mockResolvedValue({ name: 'refresh-cards' });
     await import('./index');
@@ -377,6 +409,20 @@ describe('onAlarm', () => {
     alarmListener()({ name: 'refresh-cards' });
 
     expect(chrome.storage.local.set).toHaveBeenCalledWith({ refreshDueAt: 2_000_000 + 7 * 24 * 60 * 60_000 });
+  });
+
+  it('refreshes the Genesys points alone when the daily alarm fires, and stores when it is next due', async () => {
+    const { refreshIfChanged, refreshGenesysPoints } = await import('./card-store');
+    const { runIndexUpdate } = await import('./index-update');
+    await import('./index');
+    vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
+
+    alarmListener()({ name: 'refresh-genesys' });
+
+    await vi.waitFor(() => expect(refreshGenesysPoints).toHaveBeenCalledTimes(1));
+    expect(chrome.storage.local.set).toHaveBeenCalledWith({ genesysDueAt: 2_000_000 + 24 * 60 * 60_000 });
+    expect(refreshIfChanged).not.toHaveBeenCalled(); // not the card list: that stays weekly
+    expect(runIndexUpdate).not.toHaveBeenCalled(); // points change no artwork
   });
 
   // The tests run as the E2E build (vitest.config.ts), which the harness loads unpacked: it never asks GitHub.

@@ -110,7 +110,7 @@ export function privacyPolicy(): string {
   const savedCrops = __DUEL_LENS_DEV__ ? SAVED_CROPS_ROW : false;
   const saved = __DUEL_LENS_DEV__ ? v.saved.dev : v.saved.plain;
 
-  return `**Effective date:** 7 November 2026
+  return `**Effective date:** 19 December 2026
 **Applies to:** the Duel Lens extension for Google Chrome, version 0.9.0 and later, and for Mozilla Firefox
 **Contact:** mathulbrich@gmail.com
 
@@ -158,7 +158,7 @@ ${lines(
   '| **Current card** | Which history entry the side panel shows | Until you close your browser | Automatic |',
   '| **Settings** | Whether the AI check is on, the Claude model chosen, how cards are shown (such as the card text language), whether corrections are saved, and the debug setting | Until you change them | Options, or uninstall |',
   '| **Anthropic API key** (only if you add one) | The key you paste in Options | Until you delete it | Clear the key field in Options, or uninstall |',
-  '| **Card database** | Card names, text and statistics from YGOPRODeck | Replaced when YGOPRODeck publishes an update (checked weekly) | Uninstall |',
+  "| **Card database** | Card names, text and statistics from YGOPRODeck, with each card's Genesys points | Replaced when YGOPRODeck publishes an update (checked weekly); the Genesys points are refreshed daily | Uninstall |",
   '| **Card text in another language** (only if you choose one) | The names and text of the cards in the language you chose in Options, from YGOPRODeck | Replaced when YGOPRODeck publishes an update (checked weekly). Choosing English in Options removes it. | Options, or uninstall |',
   ...v.imageRows,
   CORRECTIONS_ROW,
@@ -180,7 +180,7 @@ ${lines(
   '- **Card data.**',
   '  - Once a week, and when you press **Check for updates now** in Options, it asks YGOPRODeck (`db.ygoprodeck.com`) whether the card database has changed.',
   '  - If it has, it downloads the updated card list.',
-  '  - With the card list, it downloads the list of Genesys points: how many points each card costs in the Genesys format.',
+  '  - With the card list, and on its own once a day, it downloads the list of Genesys points: how many points each card costs in the Genesys format.',
   '- **Card text in another language** (only if you choose one).',
   '  - When you choose a language other than English in Options, it downloads the names and text of the cards in that language from `db.ygoprodeck.com`, once.',
   '  - After the weekly check, it downloads them again only if the card database has changed.',
@@ -258,7 +258,7 @@ ${lines(
   "| offscreen (Chrome) | To run the recognition models in a hidden extension page. Firefox has no such page, so there they run in Duel Lens's background page, and the Firefox version doesn't ask for this permission |",
   v.storageRow,
   "| sidePanel (Chrome) | To show the scanned card and your history in Chrome's side panel. In Firefox, the same page opens in Firefox's sidebar, which needs no permission |",
-  "| alarms | For the weekly card-data check, and to close the recognition engine when it's idle |",
+  "| alarms | For the weekly card-data check, the daily Genesys points check, and to close the recognition engine when it's idle |",
   "| contextMenus | To put \"Find a card by name…\" and \"Live check\" in the menu of Duel Lens's toolbar icon |",
   ...v.hostRows,
   '| Optional access to `api.anthropic.com` | Only for the AI check, and requested only when you turn it on (section 3.2) |',

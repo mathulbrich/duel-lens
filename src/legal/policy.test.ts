@@ -106,10 +106,10 @@ describe('privacyPolicy', () => {
   });
 
   // Every request the weekly check makes to db.ygoprodeck.com (card-store.ts, refreshIfChanged).
-  it('lists the Genesys points with the card list, in every build', () => {
+  it('lists the Genesys points with the card list and daily on their own, in every build', () => {
     const cardData = [
       '  - If it has, it downloads the updated card list.',
-      '  - With the card list, it downloads the list of Genesys points: how many points each card costs in the Genesys format.',
+      '  - With the card list, and on its own once a day, it downloads the list of Genesys points: how many points each card costs in the Genesys format.',
     ].join('\n');
     for (const remoteImages of [true, false]) {
       for (const dev of [true, false]) expect(policyFor({ remoteImages, dev })).toContain(`${cardData}\n`);

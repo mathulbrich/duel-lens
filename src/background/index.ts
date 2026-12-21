@@ -4,7 +4,7 @@
 // welcome tab and seed/alarm setup, and the E2E debug hook below.
 import { isKeepAlive } from '../shared/keep-alive';
 import { backgroundAccepts, isToOffscreen, senderKind, type OkResponse, type ToBackground, type ToContent } from '../shared/messages';
-import { ensureSeeded, loadBundledCards, refreshIfChanged } from './card-store';
+import { ensureSeeded, loadBundledCards, refreshGenesysPoints, refreshIfChanged } from './card-store';
 import { refreshCardText } from './card-text';
 import { runIndexUpdate, runIndexUpdateIfStale } from './index-update';
 import { runUpdateCheck, scheduleUpdateCheck, UPDATE_ALARM } from './update-check';
@@ -25,6 +25,10 @@ import { migrateLegacyStorage } from './secure-store';
 
 const REFRESH_ALARM = 'refresh-cards';
 const WEEKLY_MINUTES = 7 * 24 * 60;
+/** The Genesys points' own refresh (card-store.ts refreshGenesysPoints): they change a few times a month, between
+ *  database versions, so the weekly check never sees them; the list alone is 3.5 MB on the wire, so once a day. */
+const GENESYS_ALARM = 'refresh-genesys';
+const DAILY_MINUTES = 24 * 60;
 
 // The settings (not the Claude API key, nor the scan history: secure-store.ts) live in chrome.storage.local,
 // which content scripts can read by default, and content scripts run in page renderers. Only
@@ -68,23 +72,38 @@ void uiLanguageLoaded.then(titleInUiLanguage);
 
 /** When the weekly card refresh is next due (ms since the epoch), in chrome.storage.local. */
 const REFRESH_DUE_KEY = 'refreshDueAt';
+/** When the daily Genesys points refresh is next due (ms since the epoch), in chrome.storage.local. */
+const GENESYS_DUE_KEY = 'genesysDueAt';
 
-// The weekly card refresh's alarm, at every worker start, not only onInstalled: Firefox keeps no alarm across a
-// browser restart, and Chrome may drop one too (its docs say so). Only created when none exists, so a Chrome update
-// (onInstalled fires for those too) or a worker waking up doesn't reset its weekly timer (review Important 1 /
-// ledger M8). Created for when the refresh is due, not a week from now: a browser restarted every day would
-// otherwise never reach it (audit M1).
-chrome.alarms
-  .get(REFRESH_ALARM)
-  .then(async (existing) => {
-    if (existing) return;
-    const now = Date.now();
-    const stored: unknown = (await chrome.storage.local.get(REFRESH_DUE_KEY))[REFRESH_DUE_KEY];
-    const due = typeof stored === 'number' && Number.isFinite(stored) ? stored : now + WEEKLY_MINUTES * 60_000;
-    if (due !== stored) await chrome.storage.local.set({ [REFRESH_DUE_KEY]: due });
-    chrome.alarms.create(REFRESH_ALARM, { when: Math.max(due, now + 60_000), periodInMinutes: WEEKLY_MINUTES });
-  })
-  .catch((err) => console.error('Duel Lens: failed to check the refresh alarm', err));
+/**
+ * Arms a periodic refresh alarm at every worker start, not only onInstalled: Firefox keeps no alarm across a
+ * browser restart, and Chrome may drop one too (its docs say so). Only created when none exists, so a Chrome update
+ * (onInstalled fires for those too) or a worker waking up doesn't reset its timer (review Important 1 / ledger M8).
+ * Created for when the refresh is due (`dueKey`, kept by the alarm's handler below), not a period from now: a browser
+ * restarted every day would otherwise never reach a weekly one (audit M1).
+ */
+function armRefreshAlarm(name: string, dueKey: string, periodInMinutes: number): void {
+  chrome.alarms
+    .get(name)
+    .then(async (existing) => {
+      if (existing) return;
+      const now = Date.now();
+      const stored: unknown = (await chrome.storage.local.get(dueKey))[dueKey];
+      const due = typeof stored === 'number' && Number.isFinite(stored) ? stored : now + periodInMinutes * 60_000;
+      if (due !== stored) await chrome.storage.local.set({ [dueKey]: due });
+      // Awaited, so a refused alarm lands in the diagnostic below, not in an unhandled rejection.
+      await chrome.alarms.create(name, { when: Math.max(due, now + 60_000), periodInMinutes });
+    })
+    .catch((err) => console.error(`Duel Lens: failed to check the ${name} alarm`, err));
+}
+/** Stores when a refresh is next due (`dueKey`), as it runs, so a lost alarm is re-created for then (armRefreshAlarm). */
+function storeNextDue(dueKey: string, periodInMinutes: number): void {
+  chrome.storage.local
+    .set({ [dueKey]: Date.now() + periodInMinutes * 60_000 })
+    .catch((err) => console.error('Duel Lens: could not store when the next refresh is due', err));
+}
+armRefreshAlarm(REFRESH_ALARM, REFRESH_DUE_KEY, WEEKLY_MINUTES);
+armRefreshAlarm(GENESYS_ALARM, GENESYS_DUE_KEY, DAILY_MINUTES);
 
 // "A new version is out" for a copy installed by hand (Load unpacked), which never updates itself (update-check.ts).
 // Not in the E2E build: the harness loads it unpacked too, and a test run asks nothing of GitHub.
@@ -143,10 +162,15 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     runUpdateCheck().catch((err) => console.error('Duel Lens: the update check failed', err));
     return;
   }
+  if (alarm.name === GENESYS_ALARM) {
+    // The Genesys points alone (card-store.ts): no new cards, so no index update and no card text to refresh. It waits
+    // for a weekly refresh in flight (card-store.ts oneRefreshAtATime), and never throws.
+    storeNextDue(GENESYS_DUE_KEY, DAILY_MINUTES);
+    refreshGenesysPoints().catch((err) => console.error('Duel Lens: the Genesys points refresh failed', err));
+    return;
+  }
   if (alarm.name !== REFRESH_ALARM) return;
-  chrome.storage.local
-    .set({ [REFRESH_DUE_KEY]: Date.now() + WEEKLY_MINUTES * 60_000 })
-    .catch((err) => console.error('Duel Lens: could not store when the card refresh is next due', err));
+  storeNextDue(REFRESH_DUE_KEY, WEEKLY_MINUTES);
   refreshIfChanged()
     .then((status) => {
       // The weekly card-data refresh finding new cards is the third trigger for the

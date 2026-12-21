@@ -1,6 +1,7 @@
 // IndexedDB-backed card store: the bundled card snapshot, seeded on install and kept
-// fresh by a weekly refresh (see `refreshIfChanged`). Also owns the `crops` object
-// store used by the debug "save crops for a test set" feature (see index.ts/router.ts).
+// fresh by a weekly refresh (see `refreshIfChanged`) and a daily refresh of the Genesys points alone
+// (`refreshGenesysPoints`). Also owns the `crops` object store used by the debug "save crops for a test set"
+// feature (see index.ts/router.ts).
 import { NOT_INDEXABLE_CARD_IDS } from '../shared/not-indexable';
 import { mergeGenesysPoints, trimCard, type ApiCard, type GenesysApiCard } from '../shared/cards';
 import type { CardRecord } from '../shared/types';
@@ -23,6 +24,8 @@ const GENESYS_URL = 'https://db.ygoprodeck.com/api/v7/cardinfo.php?format=genesy
  * update, instead of at YGOPRODeck's next database change.
  */
 const GENESYS_META_KEY = 'genesysPoints';
+/** Meta key: when the Genesys points were last checked on their own (refreshGenesysPoints), ISO 8601. */
+const GENESYS_UPDATED_AT_KEY = 'genesysUpdatedAt';
 
 export interface BundledCards {
   dbVersion: string;
@@ -44,6 +47,8 @@ export interface CardMeta {
   dbVersion?: string;
   updatedAt?: string;
   cardCount: number;
+  /** When the Genesys points were last checked on their own (refreshGenesysPoints); never, before the first daily refresh. */
+  genesysUpdatedAt?: string;
 }
 
 export interface CropRecord {
@@ -133,24 +138,28 @@ async function seedIfEmpty(loadBundled: () => Promise<BundledCards>): Promise<vo
 
 /**
  * Gives a store seeded before Genesys points existed the bundle's points, once: each is copied onto the
- * stored card with the same id, whose other data (maybe newer than the bundle's) stays as it is.
+ * stored card with the same id, whose other data (maybe newer than the bundle's) stays as it is. Behind the
+ * refresh lock (oneRefreshAtATime): at worker start a daily points refresh may be in flight, and reading its
+ * "done" flag before it commits, this would put the bundle's points back on a card the refresh took them from.
  */
-async function addBundledGenesysPoints(db: IDBDatabase, loadBundled: () => Promise<BundledCards>): Promise<void> {
-  const done = await requestPromise(db.transaction(META_STORE, 'readonly').objectStore(META_STORE).get(GENESYS_META_KEY));
-  if (done) return;
-  const bundled = await loadBundled();
-  const tx = db.transaction([CARDS_STORE, META_STORE], 'readwrite');
-  const cardsStore = tx.objectStore(CARDS_STORE);
-  for (const { id, genesysPoints } of bundled.cards) {
-    if (!genesysPoints) continue;
-    const req = cardsStore.get(id);
-    req.onsuccess = () => {
-      const card = req.result as CardRecord | undefined;
-      if (card && card.genesysPoints === undefined) cardsStore.put({ ...card, genesysPoints });
-    };
-  }
-  tx.objectStore(META_STORE).put(true, GENESYS_META_KEY);
-  await txDone(tx);
+function addBundledGenesysPoints(db: IDBDatabase, loadBundled: () => Promise<BundledCards>): Promise<void> {
+  return oneRefreshAtATime(async () => {
+    const done = await requestPromise(db.transaction(META_STORE, 'readonly').objectStore(META_STORE).get(GENESYS_META_KEY));
+    if (done) return;
+    const bundled = await loadBundled();
+    const tx = db.transaction([CARDS_STORE, META_STORE], 'readwrite');
+    const cardsStore = tx.objectStore(CARDS_STORE);
+    for (const { id, genesysPoints } of bundled.cards) {
+      if (!genesysPoints) continue;
+      const req = cardsStore.get(id);
+      req.onsuccess = () => {
+        const card = req.result as CardRecord | undefined;
+        if (card && card.genesysPoints === undefined) cardsStore.put({ ...card, genesysPoints });
+      };
+    }
+    tx.objectStore(META_STORE).put(true, GENESYS_META_KEY);
+    await txDone(tx);
+  });
 }
 
 /**
@@ -219,14 +228,16 @@ export async function getAllImageIds(): Promise<{ imageId: number; cardId: numbe
 export async function getMeta(): Promise<CardMeta> {
   const db = await openDb();
   const tx = db.transaction([CARDS_STORE, META_STORE], 'readonly');
-  const [cardCount, dbVersion, updatedAt] = await Promise.all([
+  const [cardCount, dbVersion, updatedAt, genesysUpdatedAt] = await Promise.all([
     requestPromise(tx.objectStore(CARDS_STORE).count()),
     requestPromise<string | undefined>(tx.objectStore(META_STORE).get('dbVersion')),
     requestPromise<string | undefined>(tx.objectStore(META_STORE).get('updatedAt')),
+    requestPromise<string | undefined>(tx.objectStore(META_STORE).get(GENESYS_UPDATED_AT_KEY)),
   ]);
   const meta: CardMeta = { cardCount };
   if (dbVersion !== undefined) meta.dbVersion = dbVersion;
   if (updatedAt !== undefined) meta.updatedAt = updatedAt;
+  if (genesysUpdatedAt !== undefined) meta.genesysUpdatedAt = genesysUpdatedAt;
   return meta;
 }
 
@@ -246,31 +257,105 @@ export async function remoteDbVersion(fetchFn: typeof fetch = fetch): Promise<st
   return typeof version === 'string' && version ? version : undefined;
 }
 
+export type RefreshStatus = 'updated' | 'unchanged' | 'failed';
+
+/**
+ * What a whole Genesys list looks like (mergedWithPoints): the list covers every card, so a card it omits loses its
+ * points, and a list cut short (a partial answer) would wipe the points of every card it leaves out. Checked before
+ * any write, by the daily refresh and the weekly one alike. The tests pass their own, for their few-card fixtures.
+ */
+export interface GenesysListLimits {
+  /** Fewer rows than this is a list cut short. */
+  minRows: number;
+  /** When no stored card has points to compare with, at least this many cards must get some. */
+  minWithPoints: number;
+}
+/** Today's list has 14,735 rows, 803 of them with points (counted 2026-12-19): about half of each. */
+export const GENESYS_LIST_LIMITS: GenesysListLimits = { minRows: 7000, minWithPoints: 100 };
+
+/**
+ * The refresh running in this worker, if any: the weekly card refresh (refreshIfChanged), the daily points
+ * refresh (refreshGenesysPoints) and the bundle's points backfill (addBundledGenesysPoints) each wait for the
+ * others, so none writes cards another is about to replace. Each caller still gets its own result, and a failed
+ * one never stops the next.
+ */
+let refreshing: Promise<unknown> = Promise.resolve();
+function oneRefreshAtATime<T>(run: () => Promise<T>): Promise<T> {
+  const next = refreshing.then(run, run);
+  refreshing = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
 /**
  * Checks YGOPRODeck's database version and re-downloads the full card list, then the
  * Genesys points, only when it changed. Never throws: a network problem returns
  * `'failed'` and leaves the previously stored cards untouched. Without the Genesys
  * points, the new cards still replace the old ones (withGenesysPoints).
  */
-export async function refreshIfChanged(fetchFn: typeof fetch = fetch): Promise<'updated' | 'unchanged' | 'failed'> {
-  try {
-    const remoteVersion = await remoteDbVersion(fetchFn);
-    if (!remoteVersion) return 'failed';
+export function refreshIfChanged(fetchFn: typeof fetch = fetch, limits: GenesysListLimits = GENESYS_LIST_LIMITS): Promise<RefreshStatus> {
+  return oneRefreshAtATime(async () => {
+    try {
+      const remoteVersion = await remoteDbVersion(fetchFn);
+      if (!remoteVersion) return 'failed';
 
-    const current = await getMeta();
-    if (current.dbVersion === remoteVersion) return 'unchanged';
+      const current = await getMeta();
+      if (current.dbVersion === remoteVersion) return 'unchanged';
 
-    const trimmed = await downloadCards(fetchFn);
-    if (!trimmed) return 'failed';
+      const trimmed = await downloadCards(fetchFn);
+      if (!trimmed) return 'failed';
 
-    const db = await openDb();
-    const cards = await withGenesysPoints(trimmed, db, fetchFn);
-    const genesysPoints = cards.some((c) => c.genesysPoints !== undefined);
-    await putCards(db, cards, { dbVersion: remoteVersion, updatedAt: new Date().toISOString(), genesysPoints });
-    return 'updated';
-  } catch {
-    return 'failed';
-  }
+      const db = await openDb();
+      const cards = await withGenesysPoints(trimmed, db, fetchFn, limits);
+      const genesysPoints = cards.some((c) => c.genesysPoints !== undefined);
+      await putCards(db, cards, { dbVersion: remoteVersion, updatedAt: new Date().toISOString(), genesysPoints });
+      return 'updated';
+    } catch {
+      return 'failed';
+    }
+  });
+}
+
+/**
+ * Refreshes the stored cards' Genesys points from YGOPRODeck's Genesys list alone (the daily `refresh-genesys`
+ * alarm in index.ts, and Options' "Check for updates now"): the points change a few times a month without a
+ * database version change for the weekly refresh to see, and this list (3.5 MB on the wire) is the one request.
+ * A card gets the list's points, loses them when the list no longer gives it any, and keeps its other fields.
+ * Never throws: a bad answer (the same guards as withGenesysPoints, `limits` included) returns 'failed' and leaves
+ * the points stored; 'unchanged' when no card's points differ. Any check but a failed one is recorded
+ * (genesysUpdatedAt). The worker's memory: the list is cut down before the cards are read (downloadGenesysList),
+ * and only the cards whose points changed are written.
+ */
+export function refreshGenesysPoints(fetchFn: typeof fetch = fetch, limits: GenesysListLimits = GENESYS_LIST_LIMITS): Promise<RefreshStatus> {
+  return oneRefreshAtATime(async () => {
+    try {
+      const genesys = await downloadGenesysList(fetchFn);
+      const db = await openDb();
+      const stored = await requestPromise<CardRecord[]>(db.transaction(CARDS_STORE, 'readonly').objectStore(CARDS_STORE).getAll());
+      let storedWithPoints = 0;
+      for (const c of stored) if (c.genesysPoints) storedWithPoints++;
+      const merged = mergedWithPoints(stored, genesys, storedWithPoints, limits);
+      const tx = db.transaction([CARDS_STORE, META_STORE], 'readwrite');
+      const cardsStore = tx.objectStore(CARDS_STORE);
+      let changed = 0;
+      merged.forEach((card, i) => {
+        if (card === stored[i]) return; // mergeGenesysPoints returns a card as it is when its points don't change
+        changed++;
+        cardsStore.put(card);
+      });
+      const metaStore = tx.objectStore(META_STORE);
+      metaStore.put(new Date().toISOString(), GENESYS_UPDATED_AT_KEY);
+      // The points are now newer than the bundle's: ensureSeeded must not put the bundle's back on a card that lost them.
+      metaStore.put(true, GENESYS_META_KEY);
+      await txDone(tx);
+      return changed > 0 ? 'updated' : 'unchanged';
+    } catch (err) {
+      console.warn('Duel Lens: could not refresh the Genesys points; the cards keep the ones stored', err);
+      return 'failed';
+    }
+  });
 }
 
 /** The full card list, trimmed (in its own function, so the raw list can go before the next download). */
@@ -287,15 +372,10 @@ async function downloadCards(fetchFn: typeof fetch): Promise<CardRecord[] | unde
  * card keeps the points the store has for it, so a failed request never wipes them. The next database
  * change tries again.
  */
-async function withGenesysPoints(cards: CardRecord[], db: IDBDatabase, fetchFn: typeof fetch): Promise<CardRecord[]> {
+async function withGenesysPoints(cards: CardRecord[], db: IDBDatabase, fetchFn: typeof fetch, limits: GenesysListLimits): Promise<CardRecord[]> {
   try {
-    const res = await fetchFn(GENESYS_URL);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = (await res.json()) as { data?: unknown };
-    if (!Array.isArray(body?.data)) throw new Error('the answer has no card list');
-    const merged = mergeGenesysPoints(cards, body.data as GenesysApiCard[]);
-    if (merged.withPoints === 0) throw new Error('the answer gives no card any points');
-    return merged.cards;
+    const genesys = await downloadGenesysList(fetchFn);
+    return mergedWithPoints(cards, genesys, await countStoredGenesysPoints(db), limits);
   } catch (err) {
     console.warn('Duel Lens: could not get the Genesys points; the cards keep the ones stored', err);
     const stored = await storedGenesysPoints(db);
@@ -304,6 +384,47 @@ async function withGenesysPoints(cards: CardRecord[], db: IDBDatabase, fetchFn: 
       return points === c.genesysPoints ? c : { ...c, genesysPoints: points };
     });
   }
+}
+
+/**
+ * YGOPRODeck's Genesys list, cut down to what the merge reads (id, name, points), or it throws: the request
+ * failed, or the answer has no card list. Cut down here, in its own function, so the full answer (some 25 MB
+ * of JSON once parsed) can go before the caller holds the cards next to it.
+ */
+async function downloadGenesysList(fetchFn: typeof fetch): Promise<GenesysApiCard[]> {
+  const res = await fetchFn(GENESYS_URL);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const body = (await res.json()) as { data?: unknown };
+  if (!Array.isArray(body?.data)) throw new Error('the answer has no card list');
+  return (body.data as GenesysApiCard[]).map((g) => ({ id: g.id, name: g.name, misc_info: [{ genesys_points: g.misc_info?.[0]?.genesys_points }] }));
+}
+
+/**
+ * `cards` with the points of `genesys` (mergeGenesysPoints), or it throws when the list isn't a whole one
+ * (GenesysListLimits): too few rows, or points for fewer than half the cards that have them today (`storedWithPoints`;
+ * `limits.minWithPoints` when none has). A list that changed shape gives no card any points and fails the same way.
+ */
+function mergedWithPoints(cards: CardRecord[], genesys: GenesysApiCard[], storedWithPoints: number, limits: GenesysListLimits): CardRecord[] {
+  if (genesys.length < limits.minRows) throw new Error(`the list has ${genesys.length} cards, fewer than the ${limits.minRows} a whole one has`);
+  const merged = mergeGenesysPoints(cards, genesys);
+  const atLeast = storedWithPoints > 0 ? Math.ceil(storedWithPoints / 2) : limits.minWithPoints;
+  if (merged.withPoints < atLeast) throw new Error(`the list gives ${merged.withPoints} cards points, fewer than the ${atLeast} expected (${storedWithPoints} have them today)`);
+  return merged.cards;
+}
+
+/** How many stored cards have Genesys points. A cursor, not getAll: the caller may already hold a card list. */
+function countStoredGenesysPoints(db: IDBDatabase): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let count = 0;
+    const req = db.transaction(CARDS_STORE, 'readonly').objectStore(CARDS_STORE).openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return resolve(count);
+      if ((cursor.value as CardRecord).genesysPoints) count++;
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
 }
 
 /** The stored cards' Genesys points, by card id. */
