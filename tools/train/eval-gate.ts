@@ -12,7 +12,9 @@
 // run again with thresholds that never decide).
 //
 //   npx tsx tools/train/eval-gate.ts --models dinov2-small-duel,dinov2-small-duel-v2 --set FILE [--modes drag,click]
-//     [--truth] [--limit N] [--threads N] [--out FILE]
+//     [--truth] [--limit N] [--threads N] [--out FILE] [--index-dir DIR] [--detector FILE]
+// --index-dir: read the indexes from DIR instead of extension/data (a trial from build-index.ts --out-dir).
+// --detector: another card detector ONNX (a tools/train-detector candidate) in place of extension/models/detector's.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -20,6 +22,7 @@ import { loadRGBA } from '../lib/image';
 import { createNodeEmbedder } from '../lib/ort-node';
 import { loadCards, ROOT } from '../realset/lib/cards';
 import { buildCrop } from '../realset/lib/crop';
+import { CLICK_CROP_MARGIN } from '../../src/content/capture';
 import { createNodeCardDetector, haveCardDetector } from '../../src/offscreen/detector/node';
 import { CARD_DETECTOR } from '../../src/offscreen/detector/spec';
 import { createEngine, type Embedder } from '../../src/offscreen/engine';
@@ -52,8 +55,12 @@ interface Row {
 }
 type Verdict = 'sure-right' | 'sure-wrong' | 'unsure-right' | 'unsure-wrong' | 'nothing' | 'no-outline' | 'sure-noncard' | 'unsure-noncard';
 
+/** Where the indexes are read from: extension/data, or --index-dir (a trial index from build-index.ts --out-dir). */
+const indexDir = path.resolve(ROOT, arg('--index-dir') ?? 'extension/data');
+
 async function loadIndex(spec: EmbeddingModelSpec): Promise<LoadedIndex> {
-  const base = path.join(ROOT, 'extension/data', `index-${spec.id}`);
+  // A model that reads another's index (the Light student: models.ts indexOf) loads that one, as debug-scan.ts does.
+  const base = path.join(indexDir, `index-${spec.indexOf ?? spec.id}`);
   const [meta, buf] = await Promise.all([
     readFile(`${base}.meta.json`, 'utf8').then((s) => JSON.parse(s) as IndexMeta),
     readFile(`${base}.bin`),
@@ -93,7 +100,10 @@ async function main() {
   let rows: Row[] = JSON.parse(readFileSync(setPath, 'utf8'));
   if (limit > 0) rows = rows.slice(0, limit);
   if (!haveCardDetector()) throw new Error('the card detector model is missing');
-  const det = await createNodeCardDetector(threads ? { threads } : {});
+  // --detector FILE: another card detector ONNX (a tools/train-detector candidate) in place of extension/models/detector's
+  const detFile = arg('--detector');
+  const det = await createNodeCardDetector({ ...(threads ? { threads } : {}), ...(detFile ? { file: path.resolve(ROOT, detFile) } : {}) });
+  if (detFile) console.log(`card detector: ${path.resolve(ROOT, detFile)}`);
   const detector = det.asCardDetector({ minConfidence: CARD_DETECTOR.minConfidence });
   const rigs = [];
   for (const id of models) {
@@ -149,7 +159,7 @@ async function main() {
         box = hit.box;
         outline = hit.pts.map(([x, y]) => [x, y] as [number, number]);
       }
-      const { cropImg, inner, px, outW, outH } = buildCrop(frame!, box);
+      const { cropImg, inner, px, outW, outH } = buildCrop(frame!, box, mode === 'click' ? CLICK_CROP_MARGIN : undefined);
       const scale = outW / px.w;
       const inCrop = outline?.map(([x, y]) => [(x - px.x) * scale, (y - px.y) * (outH / px.h)] as [number, number]) ?? null;
       const rec: Record<string, unknown> = { id: row.id, group: row.group, cardId: row.cardId, mode };

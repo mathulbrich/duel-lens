@@ -137,7 +137,13 @@ def main():
     ap.add_argument("--corner-w", type=float, default=4.0, help="weight of the corner residuals' squared error (d5: 4)")
     ap.add_argument("--close-p", type=float, default=0.0, help="share of frames rendered as close-ups (on top of the generator's own 15%%)")
     ap.add_argument("--no-spreads", action="store_true", help="the generator without face-up spreads (as before DET-SPREADS)")
+    ap.add_argument("--ea-p", type=float, default=None, help="share of face-up cards drawn as extended-art prints (scene.EA_P, default 0.06; "
+                    "0: the generator as before; set through DL_EA_P so the worker processes see it)")
     args = ap.parse_args()
+    if args.ea_p is not None:
+        import os
+
+        os.environ["DL_EA_P"] = str(args.ea_p)
 
     dev = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     model = Detector(args.backbone, pretrained=args.init is None, corner_act=args.corner_act).to(dev)

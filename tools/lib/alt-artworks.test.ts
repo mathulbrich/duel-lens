@@ -132,7 +132,7 @@ describe('planAltArtworks', () => {
 
 const unit = (xs: number[]) => l2normalize(Float32Array.from(xs));
 
-function indexFiles(entries: { imageId: number; cardId: number }[], vectors: Float32Array[]) {
+function indexFiles(entries: { imageId: number; cardId: number; print?: 'ea' }[], vectors: Float32Array[]) {
   const { bin, metaJson } = buildIndexArtefacts(entries, vectors, { modelId: 'm', dbVersion: '147.20', builtAt: '2026-09-28T00:00:00.000Z' });
   return { bin, meta: JSON.parse(metaJson) as IndexMeta, metaJson };
 }
@@ -166,6 +166,22 @@ describe('matchOwn', () => {
     const m = matchOwn(unit([0, 0.6, 0.8]), loaded({ bin: merged.bin, meta: JSON.parse(merged.metaJson) }), 1);
     expect(m.own).toBeCloseTo(0.36, 2); // its YGOPRODeck image 11 (0.6 x 0.6), not its own synthetic entry (1)
     expect(m.ownImageId).toBe(11);
+  });
+
+  it("keeps the card's extended-art face (print 'ea', under the first image's id) out of its YGOPRODeck images, and scores it apart", () => {
+    // build-index.ts appends the face after the card back, with the card's first imageId.
+    const withFace = indexFiles(
+      [...base.meta.entries, { imageId: 10, cardId: 1, print: 'ea' }],
+      [unit([1, 0, 0]), unit([0.8, 0.6, 0]), unit([0, 1, 0]), unit([0, 0, 1]), unit([0, 0.6, 0.8])],
+    );
+    expect(withFace.meta.entries[4]).toEqual({ imageId: 10, cardId: 1, print: 'ea' });
+    expect(withFace.meta.entries[0]).toEqual({ imageId: 10, cardId: 1 });
+    // A Konami render that is the face: image 10's score stays the standard vector's (0), the face scores 1 apart.
+    const m = matchOwn(unit([0, 0.6, 0.8]), loaded(withFace), 1);
+    expect(m.ownAll.get(10)).toBeCloseTo(0, 2);
+    expect(m.ownImageId).toBe(11);
+    expect(m.ea).toBeCloseTo(1, 2);
+    expect(matchOwn(unit([1, 0, 0]), loaded(base), 1).ea).toBe(Number.NEGATIVE_INFINITY);
   });
 });
 
@@ -367,10 +383,19 @@ describe('the committed indexes (extension/data)', () => {
   const byId = new Map(cards.map((c) => [c.id, c]));
   const ygoImages = new Set(cards.flatMap((c) => c.imageIds));
 
-  /** The extras both committed indexes hold (tools/add-alt-artworks.ts, altart-report.md). Change it on purpose, with a refresh. */
-  const EXTRAS = 267;
-  const extrasOf = (modelId: string) =>
-    (JSON.parse(readFileSync(path.join(root, `extension/data/index-${modelId}.meta.json`), 'utf8')) as IndexMeta).entries.filter((e) => isAltArtwork(e.imageId));
+  /**
+   * The extras both committed indexes hold (tools/add-alt-artworks.ts, data/alt-artworks/report.json). Change it on
+   * purpose, with a refresh. It dropped from 267 to 227 when the 108 extended-art faces (below) started shipping:
+   * matchOwn (tools/lib/alt-artworks.ts) now scores a Konami render against a card's EA face too, so 40 of the old
+   * 267 extras (another cut of the same render, cosine >= 0.95 to the new face) are covered by it instead of being
+   * appended again (overframe2-index.md §3).
+   */
+  const EXTRAS = 227;
+  /** The extended-art faces both committed indexes hold (tools/build-index.ts --ea, data/overframe/ea-cards.json). */
+  const EA_FACES = 108;
+  const entriesOf = (modelId: string) => (JSON.parse(readFileSync(path.join(root, `extension/data/index-${modelId}.meta.json`), 'utf8')) as IndexMeta).entries;
+  const extrasOf = (modelId: string) => entriesOf(modelId).filter((e) => isAltArtwork(e.imageId));
+  const eaFacesOf = (modelId: string) => entriesOf(modelId).filter((e) => e.print === 'ea');
 
   it(`both hold the same ${EXTRAS} extras, in the same order: a refresh that lost some would show here`, () => {
     const v3b = extrasOf(DEFAULT_MODEL_ID);
@@ -378,8 +403,24 @@ describe('the committed indexes (extension/data)', () => {
     expect(extrasOf('dinov2-small-duel')).toEqual(v3b);
   });
 
+  it(`both hold the same ${EA_FACES} extended-art faces, in the same order, right before the extras`, () => {
+    const v3b = eaFacesOf(DEFAULT_MODEL_ID);
+    expect(v3b).toHaveLength(EA_FACES);
+    expect(eaFacesOf('dinov2-small-duel')).toEqual(v3b);
+    for (const modelId of [DEFAULT_MODEL_ID, 'dinov2-small-duel']) {
+      const entries = entriesOf(modelId);
+      const firstExtra = entries.findIndex((e) => isAltArtwork(e.imageId));
+      const firstFace = entries.findIndex((e) => e.print === 'ea');
+      expect(firstFace).toBeGreaterThan(0);
+      // The faces are a contiguous block, immediately before the extras (tools/build-index.ts appends them after
+      // the card back; tools/add-alt-artworks.ts appends the extras after everything build-index.ts wrote).
+      expect(entries.slice(firstFace, firstExtra).every((e) => e.print === 'ea')).toBe(true);
+      expect(firstFace + EA_FACES).toBe(firstExtra);
+    }
+  });
+
   for (const modelId of [DEFAULT_MODEL_ID, 'dinov2-small-duel']) {
-    it(`${modelId}: YGOPRODeck's artworks first, then Konami's extras, each with its provenance and its card's Konami id`, () => {
+    it(`${modelId}: YGOPRODeck's artworks, the card back, extended-art faces, then Konami's extras, each with its provenance`, () => {
       const meta = JSON.parse(readFileSync(path.join(root, `extension/data/index-${modelId}.meta.json`), 'utf8')) as IndexMeta;
       expect(meta.dbVersion).toBe(dbVersion);
       const first = meta.entries.findIndex((e) => isAltArtwork(e.imageId));
@@ -394,8 +435,18 @@ describe('the committed indexes (extension/data)', () => {
         expect(byId.get(e.cardId)?.konamiId).toBe(e.konamiId);
       }
       expect(new Set(extras.map((e) => e.imageId)).size).toBe(extras.length);
-      // Every other entry is a YGOPRODeck artwork of its card, or the card back, with no provenance fields.
-      for (const e of meta.entries.slice(0, first)) {
+      expect(meta.extendedArt).toMatchObject({ source: 'konami', count: EA_FACES });
+      // Before the extras: YGOPRODeck's artworks and the card back (no provenance fields), then, as the last
+      // EA_FACES of them, each card's extended-art face (print: 'ea', under the card's own first YGOPRODeck image).
+      const rest = meta.entries.slice(0, first);
+      const faces = rest.slice(rest.length - EA_FACES);
+      const plain = rest.slice(0, rest.length - EA_FACES);
+      expect(faces.every((e) => e.print === 'ea')).toBe(true);
+      for (const e of faces) {
+        expect(byId.get(e.cardId)?.imageIds[0]).toBe(e.imageId);
+        expect(Object.keys(e).sort()).toEqual(['cardId', 'imageId', 'print']);
+      }
+      for (const e of plain) {
         expect(e.cardId === CARD_BACK_ID || (ygoImages.has(e.imageId) && byId.get(e.cardId)?.imageIds.includes(e.imageId))).toBe(true);
         expect(Object.keys(e)).toEqual(['imageId', 'cardId']);
       }

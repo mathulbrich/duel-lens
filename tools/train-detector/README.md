@@ -40,6 +40,9 @@ cd tools/train-detector
 ../../data/venv-train/bin/python sheet.py frames --n 6 --seed 7     # sample frames with labels drawn
 ../../data/venv-train/bin/python sheet.py windows --n 16 --seed 2   # training windows (incl. the drag case)
 ../../data/venv-train/bin/python sheet.py spreads --n 24 --seed 101 # face-up spreads, zoomed, visible share per card
+../../data/venv-train/bin/python sheet.py textures --kind extended_art --n 18   # extended-art prints (face-up) vs --kind art_sleeve (face-down)
+# extended-art prints (overframe2-brief.md): scene.EA_P (default 0.06 of face-up cards; train.py --ea-p / DL_EA_P) draws them from the
+# real faces in data/overframe/art (DL_EA_ART) when present; `sheet.py windows --ea 1` shows scenes where every face-up card is one
 # the shipped model's chain (MPS; 16 windows of 640 px per step; see the report's §3):
 ../../data/venv-train/bin/python train.py --run d2 --minutes 45                                             # from ImageNet
 ../../data/venv-train/bin/python train.py --run d3 --init ../../data/train-detector/ckpt/d2/step001319.pt --minutes 39 --lr 8e-4 --warmup 100 --seed 3
@@ -50,9 +53,12 @@ cd tools/train-detector
 # DET-SPREADS (prepared, not run yet; detector-spreads-report.md): d5 fine-tuned on the generator with face-up spreads,
 # its dead corner branch re-initialised with LeakyReLU, a heavier corner loss and more keystoned close-ups; ~67 min:
 ../../data/venv-train/bin/python train.py --run d6 --init ../../data/train-detector/ckpt/d5/last.pt --minutes 65 --lr 6e-4 --warmup 100 --seed 6 --eval-min 10 --reinit corners --corner-act leaky --corner-w 8 --close-p 0.15
+# the shipped chain's last step (overframe2-detector.md §4.3/§4.6, §7): d5 fine-tuned on extended-art ("overframe")
+# faces as face-up, round-3 generator (blank text plates, EA_BLANK_P 0.5):
+DL_EA_BLANK_P=0.5 ../../data/venv-train/bin/python train.py --run d7c-ea --init ../../data/train-detector/ckpt/d5/last.pt --minutes 65 --lr 6e-4 --warmup 50 --seed 9 --eval-min 10 --ea-p 0.10
 cd ../..
 tools/diag-spreads/gate.sh data/train-detector/ckpt/d6/last.pt d6-spreads   # its gate (~40 min): never installs into extension/
-tools/train-detector/final-eval.sh data/train-detector/ckpt/d5/last.pt  # export + install the fp16w model + every evaluation below
+tools/train-detector/final-eval.sh data/train-detector/ckpt/d7c-ea/last.pt  # export + install the fp16w model + every evaluation below
 (cd tools/train-detector && ../../data/venv-train/bin/python tables.py)  # the report's tables from the JSON outputs
 npx tsx tools/train-detector/evaluate.ts                            # real frames, real set, negatives; outlined PNGs
 npx tsx tools/train-detector/evaluate.ts --path tiles --no-png      # the same through tools/lib/tiled-detector.ts's tiled search

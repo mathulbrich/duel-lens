@@ -52,7 +52,7 @@ export const SOURCE_ZIP_MAX_MB = 200;
 
 // Size budget: over it is a warning, never an error. 0.9.0 is about 62.5 MB unpacked: the embedding
 // model 25.7 MB, ONNX Runtime's wasm 14.2 MB, the card data 8.6 MB, the card detector 6.2 MB and the
-// artwork index 6.2 MB; offscreen.js is 0.2 MB since OpenCV.js went (it was 17.9 MB). The WebGPU build of
+// artwork index 6.4 MB; offscreen.js is 0.2 MB since OpenCV.js went (it was 17.9 MB). The WebGPU build of
 // ONNX Runtime (2026-10-09) adds 26.8 MB (ORT_FILES).
 export const WARN_TOTAL_MB = 100;
 export const WARN_FILE_MB = 30;
@@ -138,7 +138,7 @@ export const LIGHT_MODEL = 'models/dinov2-small-duel-v3b-light.q8.onnx';
 export const MODEL_SHA256 = {
   [EMBEDDER_MODEL]: '4be9cf627538cbf5a352872670404cf81fca93ddcee7e039bfb5a110035936c9',
   [LIGHT_MODEL]: 'b82ad6b73f4965f5fbe5aa850de7a5e78f8819348b15b02402d2cdbc112e497c',
-  [DETECTOR_MODEL]: '542a03b523cb1398a1b5437dae665908b3bdf61be9b30a2a52e7bcea25dce03c',
+  [DETECTOR_MODEL]: '0684357405a6467bbfedad98736521a04266917b3927a877af547d6eb5d07dba',
 };
 /**
  * The legal texts every release ships (legal-audit.md B3; RELEASE-CHECKLIST C19), each with what it is.

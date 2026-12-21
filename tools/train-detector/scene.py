@@ -9,7 +9,9 @@ screenshot resized so its long side is 1280 px), seeded:
              (any colour/texture, art playmats, random zone styles), 'close' (zoomed in, no
              broadcast). Empty zones are card-shaped outlines and are never labelled.
   objects    face-up cards (YGOPRODeck card images, or Phase 2's frame templates with any artwork
-             pasted in; holo), sleeved or not; face-down cards (sleeve backs: plain, emblem,
+             pasted in; holo; EA_P of them EXTENDED-ART prints: the illustration over the whole card
+             with the name, stars and a see-through text box printed on it, only from the real faces
+             in data/overframe/art: extended_art_texture), sleeved or not; face-down cards (sleeve backs: plain, emblem,
              pattern, official-style logo, holo/silver, full-bleed ART sleeves; the official card
              back); piles (stacked offsets, messy spreads; face-down or with a face-up top card);
              XYZ stacks and cards on piles; fanned hands (held: ignored); loose cards at any angle;
@@ -34,19 +36,35 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import string
 from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 
-from common import ARTWORKS, CARD_ASPECT, CARD_BACK_FULL, CARDS_SMALL, TEMPLATES
+from common import ARTWORKS, CARD_ASPECT, CARD_BACK_FULL, CARDS_JSON, CARDS_SMALL, EA_ART, TEMPLATES
 
 cv2.setNumThreads(1)
 
 FACE_UP, FACE_DOWN, IGNORE = 0, 1, -1
 TW, TH = 268, 391  # card texture size (YGOPRODeck cards_small)
 ART_BOX = dict(x=0.118, y=0.181, w=0.765, h=0.525)  # src/shared/card-layout.ts
+# Frame regions of a standard (non-pendulum) card, as card fractions (x0, y0, x1, y1) (tools/train/synth.py's).
+NAME_BAR = (0.06, 0.035, 0.83, 0.105)
+STARS = (0.07, 0.108, 0.93, 0.172)
+ICON = (0.83, 0.03, 0.95, 0.112)
+TEXT_BOX = (0.055, 0.712, 0.945, 0.948)
+# Extended-art prints (overframe2-brief.md): the share of face-up cards drawn as one (extended_art_texture), a FACE-UP
+# positive, ONLY from the real faces in data/overframe/art (D-OF5: a card without a real extended-art print is never
+# rendered as one; an empty folder draws none and no extra random number, so the generator is exactly as before).
+# What the folder holds (checked 2026-12-19): ygoresources' renders of the print's whole FACE (name bar, attribute, stars,
+# the see-through text box with its frame, the copyright line) with the effect text left out: the text is written in.
+# train.py --ea-p / DL_EA_P override EA_P.
+EA_P = float(os.environ.get("DL_EA_P", "0.06"))
+# Of the extended-art prints, the share whose text box is left BLANK and whose name / stars / attribute are washed toward
+# the plate (overframe2-detector.md: the real Magician's stream shows an empty light plate and a faded name): ea_blank.
+EA_BLANK_P = float(os.environ.get("DL_EA_BLANK_P", "0.35"))
 
 SLEEVE_DARK = [(15, 15, 18), (25, 22, 60), (55, 20, 70), (70, 15, 20), (15, 45, 25), (40, 40, 45), (10, 30, 70), (60, 35, 90),
                (95, 40, 150), (120, 60, 170), (20, 20, 90)]
@@ -79,6 +97,16 @@ class Assets:
         back = cv2.imread(str(CARD_BACK_FULL), cv2.IMREAD_COLOR)
         self.back = cv2.resize(cv2.cvtColor(back, cv2.COLOR_BGR2RGB), (TW, TH), interpolation=cv2.INTER_AREA)
         self._tpl_cache: dict[int, np.ndarray] = {}
+        self._tpl_by_frame: dict[str, list[int]] = {}
+        for i, m in enumerate(x for x in man if not x["frameType"].endswith("_pendulum")):
+            self._tpl_by_frame.setdefault(m["frameType"], []).append(i)
+        # extended-art prints: the real extended artworks (EA_ART/<id>.png, listed once per worker; the ART track may still
+        # be filling the folder) and, lazily, each card's frame type for the print's own name bar / stars / text box
+        self.ea = sorted(p for p in EA_ART.glob("*") if p.suffix.lower() in (".png", ".jpg", ".jpeg")) if EA_ART.is_dir() else []
+        self._ea_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        self._frame_of: dict[int, str] | None = None
+        self.last_ea: int = -1  # the card id of the last face ea_card returned (for the sheets)
+        self.last_blank: bool = False  # whether the last extended_art_texture left the text box blank (ea_blank)
 
     @staticmethod
     def _read(p, flags=cv2.IMREAD_COLOR):
@@ -101,8 +129,8 @@ class Assets:
                 return im
         return (r.uniform(0, 255, (312, 312, 3))).astype(np.uint8)
 
-    def template(self, r) -> np.ndarray:
-        i = int(r.integers(len(self.templates)))
+    def template(self, r, i: int | None = None) -> np.ndarray:
+        i = int(r.integers(len(self.templates))) if i is None else i
         t = self._tpl_cache.get(i)
         if t is None:
             t = self._read(self.templates[i])
@@ -110,6 +138,42 @@ class Assets:
             if len(self._tpl_cache) < 300:
                 self._tpl_cache[i] = t
         return t.copy()
+
+    def ea_card(self, r) -> tuple[np.ndarray, np.ndarray] | None:
+        """A real extended-art card: (its extended artwork, uint8, about the card face's aspect; the print's frame source,
+        TH x TW uint8: the card's own YGOPRODeck image when cards-small has it, so the name bar reads the card's own name,
+        else a frame template of its frame type). None when the EA folder is empty."""
+        for _ in range(5):
+            if not self.ea:
+                return None
+            i = int(r.integers(len(self.ea)))
+            hit = self._ea_cache.get(i)
+            if hit is None:
+                art = self._read(self.ea[i])
+                if art is None:
+                    self.ea.pop(i)
+                    continue
+                if art.shape[0] > 2 * TH:  # the artworks may be large: keep about twice the texture size
+                    f = 2 * TH / art.shape[0]
+                    art = cv2.resize(art, (max(8, int(art.shape[1] * f)), 2 * TH), interpolation=cv2.INTER_AREA)
+                try:
+                    cid = int(self.ea[i].stem)
+                except ValueError:
+                    cid = -1
+                own = self._read(CARDS_SMALL / f"{cid}.jpg") if cid >= 0 and (CARDS_SMALL / f"{cid}.jpg").exists() else None
+                if own is not None:
+                    tpl = cv2.resize(own, (TW, TH), interpolation=cv2.INTER_AREA) if own.shape[:2] != (TH, TW) else own
+                else:
+                    if self._frame_of is None:
+                        self._frame_of = {c["id"]: c.get("frameType", "effect") for c in json.load(open(CARDS_JSON))["cards"]}
+                    pool = self._tpl_by_frame.get(self._frame_of.get(cid, ""), [])
+                    tpl = self.template(r, C(r, pool)) if pool else self.template(r)
+                hit = (art, tpl)
+                if len(self._ea_cache) < 200:
+                    self._ea_cache[i] = hit
+            self.last_ea = int(self.ea[i].stem) if self.ea[i].stem.isdigit() else -1
+            return hit[0], hit[1].copy()
+        return None
 
 
 # ---------------------------------------------------------------- textures
@@ -191,8 +255,97 @@ def put_text(img, r, x, y, scale, colour, text=None, thick=None, font=None):
     sub[:] = sub * (1 - m) + np.float32(colour) * m
 
 
+def _fb(b, w=TW, h=TH):
+    return int(round(b[0] * w)), int(round(b[1] * h)), int(round(b[2] * w)), int(round(b[3] * h))
+
+
+def extended_art_texture(A: Assets, r) -> np.ndarray | None:
+    """An extended-art ("overframe") print, TH x TW x 3 float32, a FACE-UP card: a REAL extended-art face (Assets.ea_card,
+    the print without its effect text) with the text written into its box (ea_text), or EA_BLANK_P of the time the box
+    left blank and the top washed (ea_blank), then the finish (ea_finish). None when the EA folder has no readable file:
+    the caller draws a normal card instead (D-OF5: no card is faked as one)."""
+    pick = A.ea_card(r)
+    if pick is None:
+        return None
+    tex = cv2.resize(pick[0], (TW, TH), interpolation=cv2.INTER_AREA).astype(np.float32)
+    if r.random() < 0.15:
+        tex = hue_shift(tex, U(r, -40, 40)).astype(np.float32)
+    A.last_blank = r.random() < EA_BLANK_P
+    if A.last_blank:
+        ea_blank(tex, r)
+    else:
+        ea_text(tex, pick[1], r)
+    return ea_finish(tex, r)
+
+
+def ea_blank(tex: np.ndarray, r):
+    """A real EA face as a compressed stream shows it (the Magician, overframe2-detector.md): the text box an EMPTY
+    see-through plate (no strokes; often a little more frosted, a thin light line around it), and the name, stars and
+    attribute at the top washed toward the art (low contrast: the gold letters barely there)."""
+    x0, y0, x1, y1 = _fb(TEXT_BOX)
+    sub = tex[y0:y1, x0:x1]
+    if r.random() < 0.7:  # frosted a little more (the real plate reads light grey-blue)
+        a = U(r, 0.1, 0.5)
+        sub[:] = sub * (1 - a) + U(r, 190, 240) * a
+    if r.random() < 0.5:
+        cv2.rectangle(tex, (x0, y0), (x1 - 1, y1 - 1), [U(r, 180, 235)] * 3, 1, cv2.LINE_AA)
+    ty0, ty1 = int(0.015 * TH), int(U(r, 0.17, 0.2) * TH)
+    top = tex[ty0:ty1]
+    soft = cv2.GaussianBlur(top, (0, 0), U(r, 1.5, 4.0))
+    a = U(r, 0.35, 0.8)  # the strokes sink into their surroundings
+    top[:] = top * (1 - a) + soft * a
+    m = top.mean((0, 1), keepdims=True)
+    top[:] = m + U(r, 0.5, 0.85) * (top - m)  # and lose contrast
+    y = (top @ np.float32([0.299, 0.587, 0.114]))[..., None]
+    top[:] = y + U(r, 0.25, 0.65) * (top - y)  # the stars' orange and the gold go grey (a smear on the real card)
+
+
+def ea_text(tex: np.ndarray, tpl: np.ndarray, r):
+    """The effect text written into a real EA face's empty text box (tex, float32, in place): the strokes of `tpl`'s
+    text box (the card's own image when cards-small has it, else a template's), dark or light; before it, sometimes, the
+    box made a little more or less see-through than the render (the real prints differ: the Magician's is a light haze,
+    the UK Open stills show frosted and smoked ones)."""
+    x0, y0, x1, y1 = _fb(TEXT_BOX)
+    sub = tex[y0:y1, x0:x1]
+    u = r.random()
+    if u < 0.35:  # frosted, lighter
+        a = U(r, 0.1, 0.45)
+        sub[:] = sub * (1 - a) + U(r, 200, 245) * a
+    elif u < 0.5:  # smoked, darker
+        a = U(r, 0.1, 0.4)
+        sub[:] = sub * (1 - a) + U(r, 15, 60) * a
+    tl = tpl[y0:y1, x0:x1].astype(np.float32) @ np.float32([0.299, 0.587, 0.114])
+    ink = np.clip((np.median(tl) - 40 - tl) / 25, 0, 1)
+    ink = cv2.GaussianBlur(ink, (0, 0), 0.5)[..., None] * U(r, 0.6, 0.95)
+    dark = sub.mean() > 110 or r.random() < 0.6
+    col = np.float32([U(r, 10, 40)] * 3) if dark else np.float32([U(r, 220, 250)] * 3)
+    sub[:] = sub * (1 - ink) + col * ink
+
+
+def ea_finish(tex: np.ndarray, r) -> np.ndarray:
+    """An extended-art print's finish: most are Ultra / Starlight foils: a rainbow, and often a washed, tinted metal look
+    (the real Magician read blue-violet); a thin light sleeve-like edge on some."""
+    if r.random() < 0.55:
+        foil(tex, r)
+        if r.random() < 0.6:
+            tint = np.float32(C(r, [(0.55, 0.5, 0.75), (0.6, 0.6, 0.55), (0.5, 0.55, 0.65), (0.65, 0.55, 0.65), (0.6, 0.6, 0.6)]))
+            tint = tint / tint.mean() * U(r, 0.7, 1.2)
+            y = tex @ np.float32([0.299, 0.587, 0.114])
+            metal = y[..., None] * tint
+            a = U(r, 0.3, 0.7)
+            tex = tex * (1 - a) + metal * a
+    if r.random() < 0.3:
+        cv2.rectangle(tex, (0, 0), (TW - 1, TH - 1), [U(r, 190, 245)] * 3, int(r.integers(1, 3)))
+    return np.clip(tex, 0, 255)
+
+
 def face_up_texture(A: Assets, r) -> np.ndarray:
-    """A face-up card, TH x TW x 3 float32: a real card image or a frame template with another artwork."""
+    """A face-up card, TH x TW x 3 float32: a real card image or a frame template with another artwork; EA_P of them a
+    real extended-art print (extended_art_texture) when data/overframe/art has any (else no draw: as before)."""
+    if EA_P > 0 and A.ea and r.random() < EA_P:
+        tex = extended_art_texture(A, r)
+        if tex is not None:
+            return tex
     if r.random() < 0.55:
         tex = A.card_image(r).astype(np.float32)
     else:
@@ -273,6 +426,27 @@ def tournament_sleeve(A: Assets, r) -> np.ndarray:
     return np.clip(tex, 0, 255)
 
 
+def art_sleeve_texture(A: Assets, r) -> np.ndarray:
+    """A full-bleed ART sleeve (face-down): an artwork cut to the card's shape, sometimes a logo band.
+    The contrast with an extended-art print (extended_art_texture, face-up): a sleeve NEVER shows a name bar, level stars,
+    an attribute disc or a text box; at most one logo band of big letters in its lower half. (The EA folder's files are
+    whole printed faces, so they are never used here: that would print a name bar on a face-down card.)"""
+    art = A.artwork(r, reduced=False)
+    s = art.shape[0]
+    cw = int(s * CARD_ASPECT)
+    x0 = int(r.integers(0, s - cw + 1))
+    tex = cv2.resize(art[:, x0:x0 + cw], (TW, TH), interpolation=cv2.INTER_AREA).astype(np.float32)
+    if r.random() < 0.4:  # a printed logo/text band (e.g. "NEURON"): one line of big letters, never fine text lines
+        y = int(TH * U(r, 0.6, 0.9))
+        band = int(TH * U(r, 0.05, 0.12))
+        if r.random() < 0.5:
+            tex[y:y + band] = tex[y:y + band] * 0.3 + np.float32(C(r, SLEEVE_DARK + SLEEVE_LIGHT)) * 0.7
+        put_text(tex, r, TW * U(r, 0.05, 0.3), y + band * 0.8, U(r, 0.6, 1.4), tuple(float(v) for v in r.integers(0, 256, 3)))
+    if r.random() < 0.3:
+        foil(tex, r)
+    return tex
+
+
 def sleeve_back_texture(A: Assets, r) -> np.ndarray:
     """What a face-down card shows: a sleeve's back (many designs) or the bare official card back."""
     k = r.random()
@@ -287,21 +461,8 @@ def sleeve_back_texture(A: Assets, r) -> np.ndarray:
         if r.random() < 0.3:
             tex = tex * U(r, 0.7, 1.2)
         return tex
-    if k < 0.45:  # full-bleed ART sleeve: an artwork cut to the card's shape, sometimes a logo band
-        art = A.artwork(r, reduced=False)
-        s = art.shape[0]
-        cw = int(s * CARD_ASPECT)
-        x0 = int(r.integers(0, s - cw + 1))
-        tex = cv2.resize(art[:, x0:x0 + cw], (TW, TH), interpolation=cv2.INTER_AREA).astype(np.float32)
-        if r.random() < 0.4:  # a printed logo/text band (e.g. "NEURON")
-            y = int(TH * U(r, 0.6, 0.9))
-            band = int(TH * U(r, 0.05, 0.12))
-            if r.random() < 0.5:
-                tex[y:y + band] = tex[y:y + band] * 0.3 + np.float32(C(r, SLEEVE_DARK + SLEEVE_LIGHT)) * 0.7
-            put_text(tex, r, TW * U(r, 0.05, 0.3), y + band * 0.8, U(r, 0.6, 1.4), tuple(float(v) for v in r.integers(0, 256, 3)))
-        if r.random() < 0.3:
-            foil(tex, r)
-        return tex
+    if k < 0.45:
+        return art_sleeve_texture(A, r)
     base = np.float32(r.integers(0, 256, 3)) if r.random() < 0.4 else np.float32(C(r, SLEEVE_DARK + SLEEVE_LIGHT))
     tex = np.empty((TH, TW, 3), np.float32)
     xx, yy = _grid(TH, TW)

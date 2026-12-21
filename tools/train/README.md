@@ -136,6 +136,7 @@ cards frame by frame, what the next attempt should change): `.superpowers/sdd/20
 
 ```sh
 ../../data/venv-train/bin/python sheet.py combined               # real overframe, badge and covered crops vs the effects (tune by eye)
+../../data/venv-train/bin/python sheet.py ea [out.png]           # extended-art prints: the real Magician vs renders from the real faces in data/overframe/art
 ../../data/venv-train/bin/python evalsuite.py build-combined     # val/combined.npz: fixed overframe/occluder/badge renderings
 ../../data/venv-train/bin/python evalsuite.py build-guard        # val/guard.npz: clean pendulum, link and E2E-board cards
 ../../data/venv-train/bin/python train.py --run r4-combined --init ../../data/train/ckpt/r2/best.pt --mix combined \

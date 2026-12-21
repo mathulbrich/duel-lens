@@ -27,6 +27,22 @@ export interface IndexEntry {
   source?: 'konami';
   konamiId?: number;
   artwork?: number;
+  /**
+   * The print this vector was embedded from, when it isn't the standard print's artwork: 'ea', an extended-art
+   * ("overframe") print, embedded from the whole face (tools/lib/ea-artworks.ts). Its imageId is the card's own
+   * first YGOPRODeck image (so the popover shows the card); search dedupes by card, so it never adds a candidate.
+   * Absent on every standard entry; old readers ignore it.
+   */
+  print?: 'ea';
+}
+
+/** The extended-art faces tools/build-index.ts embedded (entries with print 'ea'). */
+export interface ExtendedArtInfo {
+  /** Where the faces come from: Konami's card renders of the extended-art print, through ygoresources' mirror. */
+  source: 'konami';
+  via: string;
+  /** How many entries carry print 'ea'. */
+  count: number;
 }
 
 /** The artworks YGOPRODeck lacks that tools/add-alt-artworks.ts appended to an index (after every other entry). */
@@ -56,6 +72,8 @@ export interface IndexMeta {
   dbVersion?: string;
   /** Present when the index also holds artworks YGOPRODeck lacks (entries with source 'konami'). */
   altArtworks?: AltArtworksInfo;
+  /** Present when the index also holds extended-art faces (entries with print 'ea'). */
+  extendedArt?: ExtendedArtInfo;
   /** One entry per vector, in the same order. */
   entries: IndexEntry[];
 }

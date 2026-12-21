@@ -162,7 +162,7 @@ class Views(torch.utils.data.Dataset):
                 info = {}
                 other = np.asarray(self.art[self.train_idx[int(r.integers(len(self.train_idx)))]]) if self.mix else None
                 views.append(render(a, self.lib.kinds[i], self.lib, r, mixed_level(r), fullfoil=self.fullfoil, mix=self.mix,
-                                    info=info, other=other))
+                                    info=info, other=other, ea=self.lib.ea_for(i) if self.mix else None))
                 new[v] = bool(info.get("new"))
             clean = a
         return torch.from_numpy(np.stack(views)), torch.from_numpy(np.ascontiguousarray(clean)), i, torch.from_numpy(new)
@@ -284,6 +284,9 @@ def main():
     ap.add_argument("--kd-clean", type=float, default=0.0, help="weight of 1-cos(student, teacher) on the anchors' clean artworks")
     ap.add_argument("--teacher", default="", help="the frozen teacher's checkpoint (default: --init)")
     ap.add_argument("--pend-x", type=int, default=1, help="pendulum artworks per epoch (2: twice)")
+    ap.add_argument("--ea-x", type=int, default=1, help="extended-art anchors per epoch (the cards with a real face in "
+                                                         "data/overframe/art, synth.Library.ea_idx; 14: fourteen times, so that "
+                                                         "their views are about 9%% of the synthetic anchors at mix ea 1.0)")
     ap.add_argument("--kd-pend-x", type=float, default=1.0, help="the distillation terms' weight on pendulum anchors "
                                                                   "(their views and clean artwork), relative to the others")
     ap.add_argument("--real", default="", help="real_data.py's list (real card crops of the overnight harvest)")
@@ -355,6 +358,17 @@ def main():
         pend = [int(i) for i in train_idx if cmap.get(int(cards[i]), {}).get("frameType", "").endswith("_pendulum")]
         extra = pend * (args.pend_x - 1)
         print(f"pendulum anchors x{args.pend_x}: {len(pend)}", flush=True)
+    ea_anchor = []
+    if args.ea_x > 1:
+        from synth import Library
+
+        # every card with a face, the split's held-out ones too (like the real tracks' anchors): a face we own is a card
+        # the index will hold as an extended-art entry, and the training on it is what the real footage is gated on
+        train_set = set(int(i) for i in train_idx)
+        ea_anchor = sorted(Library(entries).ea_idx.values())
+        extra = extra + ea_anchor * (args.ea_x - 1)
+        print(f"extended-art anchors x{args.ea_x}: {len(ea_anchor)} ({sum(i not in train_set for i in ea_anchor)} of them held out "
+              f"of the synthetic split; they are anchors here anyway)", flush=True)
     teacher = None
     if args.kd_view > 0 or args.kd_clean > 0:
         teacher = load_embedder(args.teacher or args.init, bool(args.std)).to(dev)  # its own architecture
@@ -377,6 +391,12 @@ def main():
                                      prefetch_factor=3, persistent_workers=True)
     it = iter(dl)
     steps_per_epoch = len(sampler.epoch_batches(0))
+    if ea_anchor:  # the share of extended-art anchors in an epoch's synthetic anchors (every view of one is the print at mix ea 1.0)
+        ea_set = set(ea_anchor)
+        anchors = [t[0] for b in sampler.epoch_batches(0) for t in b if t[0] not in (NEG, REAL, REALNEG)]
+        n_ea = sum(a in ea_set for a in anchors)
+        print(f"epoch 0: {n_ea} extended-art anchors of {len(anchors)} synthetic anchors ({100 * n_ea / max(1, len(anchors)):.1f}%), "
+              f"{steps_per_epoch} steps", flush=True)
 
     teacher_bank = None
     res0 = None

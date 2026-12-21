@@ -16,9 +16,11 @@ Levels: 'mild' (website/screenshot quality), 'video', 'hard'. Output: 224x224x3 
 The combined retrain (run r4, combined-retrain-report.md) adds, through render(..., mix=MIX), four print and
 scene effects the video chain never had, each with its own chance per view (the default mix=None draws no
 extra random numbers, so r1/r2/r3 renderings and evalsuite's fixed sets are exactly as before):
-  overframe  the illustration zoomed 1.05-1.95x over the WHOLE card (no frame; the rest continued from its
-             reflected, blurred edges), the template's text box see-through over it, the name's strokes in
-             gold, sometimes its stars and attribute icon; then a full-card foil on 60% (_overframe)
+  overframe  an extended-art print, ONLY the card's REAL extended-art face from data/overframe/art (render(...,
+             ea=lib.ea_for(i)); the effect text written into its empty box (_ea_text), or on mix['eaBlank'] (0.35)
+             the box left blank and the top washed as a stream shows it (_ea_blank); then a full-card foil on 60%
+             (_overframe). Cards without a face are never one (D-OF5; the earlier zoomed-artwork approximation is
+             gone). mix['ea']: the chance on cards with a face (default: mix['overframe'])
   occluder   fingers or a hand (shaded skin, nails), another card or sleeve, or dice and counters over
              15-50% of the card, in the scene (_occlude)
   badge      a simulator's pile count: a white bold 1-2 digit number with a dark outline at the card's
@@ -37,7 +39,7 @@ import math
 import cv2
 import numpy as np
 
-from common import ART_BOX, ART_BOX_PENDULUM, CARD_BACK_FULL, TEMPLATES, load_cards
+from common import ART_BOX, ART_BOX_PENDULUM, CARD_BACK_FULL, EA_ART, TEMPLATES, load_cards
 
 cv2.setNumThreads(1)
 
@@ -91,6 +93,29 @@ class Library:
                 self.kinds.append(("pendulum", "pendulum"))
             else:
                 self.kinds.append(("normal", FRAME_GROUP.get(ft, "effect")))
+        # extended-art prints (EA_ART/<card id>.png: the print's face without its text, see common.EA_ART), one per card,
+        # tied to the card's main artwork entry (imageId == cardId; else its first entry): render(..., ea=lib.ea_for(i))
+        self.ea_face: dict[int, np.ndarray] = {}
+        if EA_ART.is_dir():
+            for p in sorted(EA_ART.glob("*.png")):
+                try:
+                    cid = int(p.stem)
+                except ValueError:
+                    continue
+                im = cv2.imread(str(p), cv2.IMREAD_COLOR)
+                if im is not None:
+                    self.ea_face[cid] = cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2RGB), (WC, HC), interpolation=cv2.INTER_AREA)
+        self.ea_idx: dict[int, int] = {}
+        for i, e in enumerate(entries):
+            cid = e["cardId"]
+            if cid in self.ea_face and self.kinds[i][0] == "normal" and (cid not in self.ea_idx or e.get("imageId") == cid):
+                self.ea_idx[cid] = i
+        self.ea_of = {i: cid for cid, i in self.ea_idx.items()}
+
+    def ea_for(self, i: int) -> np.ndarray | None:
+        """The extended-art face of index entry i (HC x WC uint8), or None (most cards)."""
+        cid = self.ea_of.get(i)
+        return None if cid is None else self.ea_face[cid]
 
 
 # ---------------------------------------------------------------- helpers
@@ -382,68 +407,70 @@ def _fb(b, w=WC, h=HC):
     return int(round(b[0] * w)), int(round(b[1] * h)), int(round(b[2] * w)), int(round(b[3] * h))
 
 
-def _overframe(canvas: np.ndarray, tpl: np.ndarray, art: np.ndarray, r, v2: bool = False):
-    """An overframe print (CORI-era Secret/Starlight overframes, diag-overframe-report.md): the illustration covers
-    the whole card with no frame. The real print shows a larger, re-framed illustration; from the index artwork alone
-    it is approximated by zooming it 1.05-1.95x (the real card: about 1.18x; 'cover', art to the card's height, 1.9x)
-    about a point near the standard art box's centre, the card beyond the artwork continued from its reflected,
-    blurred edges. Over it: the template's text box, see-through (35-75%); the name's strokes recoloured gold (or
-    silver); sometimes the stars, the attribute icon, a thin edge and the hologram."""
-    s = U(r, 1.05, 1.45) if r.random() < 0.6 else U(r, 1.45, 1.95)
-    side = int(round((AX1 - AX0) * s))
-    cx = WC * (0.5 + U(r, -0.06, 0.06))
-    cy = HC * (0.4435 + U(r, -0.06, 0.06))
-    ox, oy = int(round(cx - side / 2)), int(round(cy - side / 2))
-    big = cv2.resize(art, (side, side), interpolation=cv2.INTER_CUBIC if side > art.shape[0] else cv2.INTER_AREA).astype(np.float32)
-    pl, pt = max(0, ox), max(0, oy)
-    pr, pb = max(0, WC - (ox + side)), max(0, HC - (oy + side))
-    lim = side - 1
-    padded = cv2.copyMakeBorder(big, min(pt, lim), min(pb, lim), min(pl, lim), min(pr, lim), cv2.BORDER_REFLECT_101)
-    padded = cv2.copyMakeBorder(padded, pt - min(pt, lim), pb - min(pb, lim), pl - min(pl, lim), pr - min(pr, lim), cv2.BORDER_REPLICATE)
-    # the card's window in the padded image (the artwork's top-left sits at (ox, oy) on the card)
-    x0 = max(0, -ox)
-    y0 = max(0, -oy)
-    full = padded[y0:y0 + HC, x0:x0 + WC]
-    if full.shape[:2] != (HC, WC):
-        full = cv2.resize(full, (WC, HC), interpolation=cv2.INTER_LINEAR)
-    inside = np.zeros((HC, WC), np.float32)
-    cv2.rectangle(inside, (ox, oy), (ox + side - 1, oy + side - 1), 1.0, -1)
-    if inside.min() < 1:  # the continued part: blurred, a little darker or duller
-        soft = cv2.GaussianBlur(full, (0, 0), U(r, 2.0, 7.0)) * U(r, 0.75, 1.0)
-        m = cv2.GaussianBlur(inside, (0, 0), 3.0)[..., None]
-        full = m * full + (1 - m) * soft
-    out = full
-    tb = _fb(TEXT_BOX)
-    a = U(r, 0.35, 0.75)
-    out[tb[1]:tb[3], tb[0]:tb[2]] = (1 - a) * out[tb[1]:tb[3], tb[0]:tb[2]] + a * tpl[tb[1]:tb[3], tb[0]:tb[2]]
-    nb = _fb(NAME_BAR)
-    bar = tpl[nb[1]:nb[3], nb[0]:nb[2]].astype(np.float32)
-    lum = bar @ np.float32([0.299, 0.587, 0.114])
-    ink = np.abs(lum - np.median(lum)) > 55  # the name's strokes: far from the bar's own colour
-    ink = cv2.GaussianBlur(ink.astype(np.float32), (0, 0), 0.6)[..., None]
-    gold = np.float32([U(r, 200, 245), U(r, 160, 200), U(r, 60, 120)]) if r.random() < 0.8 else np.float32([U(r, 200, 240)] * 3)
-    sub = out[nb[1]:nb[3], nb[0]:nb[2]]
-    out[nb[1]:nb[3], nb[0]:nb[2]] = sub * (1 - 0.9 * ink) + gold * 0.9 * ink
-    if r.random() < 0.5:  # the level stars (red-orange discs)
-        sb = _fb(STARS)
-        st = tpl[sb[1]:sb[3], sb[0]:sb[2]].astype(np.float32)
-        star = ((st[..., 0] > 150) & (st[..., 1] < 150) & (st[..., 2] < 110)).astype(np.float32)
-        star = cv2.GaussianBlur(star, (0, 0), 0.6)[..., None]
-        out[sb[1]:sb[3], sb[0]:sb[2]] = out[sb[1]:sb[3], sb[0]:sb[2]] * (1 - star) + st * star
-    if r.random() < 0.5:  # the attribute icon
-        ib = _fb(ICON)
-        disc = np.zeros((ib[3] - ib[1], ib[2] - ib[0]), np.float32)
-        cv2.ellipse(disc, (disc.shape[1] // 2, disc.shape[0] // 2), (disc.shape[1] // 2 - 1, disc.shape[0] // 2 - 1), 0, 0, 360, 1.0, -1, cv2.LINE_AA)
-        disc = disc[..., None]
-        out[ib[1]:ib[3], ib[0]:ib[2]] = out[ib[1]:ib[3], ib[0]:ib[2]] * (1 - disc) + tpl[ib[1]:ib[3], ib[0]:ib[2]] * disc
-    if r.random() < 0.4:  # a thin edge
-        cv2.rectangle(out, (0, 0), (WC - 1, HC - 1), [U(r, 20, 230)] * 3, int(r.integers(1, 4)))
-    if r.random() < 0.3:  # the hologram
-        hx, hy = int(WC * 0.9), int(HC * 0.955)
-        cv2.rectangle(out, (hx - 6, hy - 5), (hx + 6, hy + 5), [U(r, 170, 240)] * 3, -1)
+EA_BLANK_P = 0.35  # of the overframe views, the share with a BLANK text box and a washed top (_ea_blank); mix['eaBlank'] overrides
+
+
+def _overframe(canvas: np.ndarray, tpl: np.ndarray, r, face: np.ndarray, v2: bool = False, blank: bool | None = None, blank_p: float = EA_BLANK_P):
+    """An extended-art ("overframe") print (CORI / MAMO-era Secret / Starlight / Ultra prints, diag-overframe-report.md,
+    overframe2-brief.md): the illustration covers the whole card with no frame; the name, attribute, stars and a
+    see-through text box are printed over it. Only from the card's REAL extended-art face (D-OF5; ygoresources' render:
+    everything printed but the effect text): the text is written into its box (_ea_text), the box made a little more or
+    less hazy; or, `blank` (drawn at blank_p when None), the box left EMPTY and the name / stars / attribute washed toward
+    the art as a compressed stream shows them (_ea_blank: the real Magician, overframe2-detector.md); a thin light edge on
+    some, then a full-card foil on 60% (70% v2)."""
+    out = face.astype(np.float32).copy()
+    if r.random() < blank_p if blank is None else blank:
+        _ea_blank(out, r)
+    else:
+        _ea_text(out, tpl, r)
+    if r.random() < 0.3:
+        cv2.rectangle(out, (0, 0), (WC - 1, HC - 1), [U(r, 190, 245)] * 3, int(r.integers(1, 3)))
     canvas[:] = np.clip(out, 0, 255)
     if r.random() < (0.7 if v2 else 0.6):
         _fullfoil(canvas, r, (0, 0, WC, HC), v2=v2)
+
+
+def _ea_blank(out: np.ndarray, r):
+    """A real EA face's text box left an EMPTY see-through plate (no strokes; often a little more frosted, a thin light
+    line around it) and its top (name, stars, attribute) washed toward the art: low contrast, the gold letters barely
+    there, as the real Magician reads on the stream."""
+    x0, y0, x1, y1 = _fb(TEXT_BOX)
+    sub = out[y0:y1, x0:x1]
+    if r.random() < 0.7:
+        a = U(r, 0.1, 0.5)
+        sub[:] = sub * (1 - a) + U(r, 190, 240) * a
+    if r.random() < 0.5:
+        cv2.rectangle(out, (x0, y0), (x1 - 1, y1 - 1), [U(r, 180, 235)] * 3, 1, cv2.LINE_AA)
+    ty0, ty1 = int(0.015 * HC), int(U(r, 0.17, 0.2) * HC)
+    top = out[ty0:ty1]
+    soft = cv2.GaussianBlur(top, (0, 0), U(r, 1.5, 4.0))
+    a = U(r, 0.35, 0.8)
+    top[:] = top * (1 - a) + soft * a
+    m = top.mean((0, 1), keepdims=True)
+    top[:] = m + U(r, 0.5, 0.85) * (top - m)
+    y = (top @ np.float32([0.299, 0.587, 0.114]))[..., None]
+    top[:] = y + U(r, 0.25, 0.65) * (top - y)  # the stars' orange and the gold go grey (a smear on the real card)
+
+
+def _ea_text(out: np.ndarray, tpl: np.ndarray, r):
+    """The effect text written into an extended-art face's empty text box (out, float32, in place): the strokes of the
+    template's text box, dark (or light on a dark plate); before it, sometimes, the box made frosted (lighter) or smoked
+    (darker), as the real prints differ (the Magician's box is a light haze; the UK Open stills show both)."""
+    x0, y0, x1, y1 = _fb(TEXT_BOX)
+    sub = out[y0:y1, x0:x1]
+    u = r.random()
+    if u < 0.35:
+        a = U(r, 0.1, 0.45)
+        sub[:] = sub * (1 - a) + U(r, 200, 245) * a
+    elif u < 0.5:
+        a = U(r, 0.1, 0.4)
+        sub[:] = sub * (1 - a) + U(r, 15, 60) * a
+    tl = tpl[y0:y1, x0:x1] @ np.float32([0.299, 0.587, 0.114])
+    ink = np.clip((np.median(tl) - 40 - tl) / 25, 0, 1)
+    ink = cv2.GaussianBlur(ink, (0, 0), 0.5)[..., None] * U(r, 0.6, 0.95)
+    dark = sub.mean() > 110 or r.random() < 0.6
+    col = np.float32([U(r, 10, 40)] * 3) if dark else np.float32([U(r, 220, 250)] * 3)
+    sub[:] = sub * (1 - ink) + col * ink
 
 
 _FONT_FILES = ["Arial Bold.ttf", "Arial Black.ttf", "Arial Rounded Bold.ttf", "Verdana Bold.ttf", "Tahoma Bold.ttf",
@@ -665,19 +692,24 @@ def _art_px(r, lo, hi):
 
 def render(art: np.ndarray, kind: tuple, lib: Library, r: np.random.Generator, level: str = "video",
            fullfoil: float = 0.0, mix: dict | None = None, info: dict | None = None,
-           other: np.ndarray | None = None) -> np.ndarray:
+           other: np.ndarray | None = None, ea: np.ndarray | None = None) -> np.ndarray:
     """fullfoil: the chance of a full-card foil print (_fullfoil) instead of the level's light foil. At 0
     (the default, r1 and r2) the random stream, and so every rendering, is exactly what it was.
     mix (the combined retrain, MIX): per-view chances of 'fullfoil' (replaces `fullfoil`), 'overframe', 'occl' and
     'badge', drawn first; None (the default) draws nothing, so the stream is unchanged. Forcing one: a chance of 1.
     info: filled with the effects this view got ({'new': any of them, 'fullfoil', 'overframe', 'occl', 'badge'}).
-    other: another artwork, for an occluder that is another card."""
+    other: another artwork, for an occluder that is another card.
+    ea: the card's real extended-art face (Library.ea_for). The overframe effect renders it at the chance mix['ea'] when
+    given, else mix['overframe']; a card without a face is never an overframe (D-OF5): its view is a normal one, with
+    the other effects at their own chances (the slot's random number is still drawn, so their streams don't move).
+    mix['eaBlank'] (default EA_BLANK_P): of those, the share with a blank text box and a washed top (_ea_blank)."""
     P = LEVELS[level]
     what, group = kind
     v2 = bool(mix is not None and mix.get("v2"))
     eff = {"fullfoil": False, "overframe": False, "occl": False, "badge": False}
     if mix is not None and what not in ("neg", "back"):
-        eff["overframe"] = what == "normal" and r.random() < mix.get("overframe", 0)
+        p_of = mix.get("ea", mix.get("overframe", 0)) if ea is not None else 0.0
+        eff["overframe"] = r.random() < p_of and what == "normal"
         # (pendfoil: the full-card foil's chance on pendulum cards, relative; their top-60% cut carries much of its
         # evidence in colour, and the foil run lost them: foil-report.md)
         eff["fullfoil"] = r.random() < mix.get("fullfoil", 0) * (mix.get("pendfoil", 1.0) if what == "pendulum" else 1.0)
@@ -709,7 +741,7 @@ def render(art: np.ndarray, kind: tuple, lib: Library, r: np.random.Generator, l
         else:
             canvas[AY0:AY1, AX0:AX1] = cv2.resize(art, (AX1 - AX0, AY1 - AY0), interpolation=cv2.INTER_AREA)
         if eff["overframe"]:
-            _overframe(canvas, tpl.astype(np.float32), art, r, v2=v2)
+            _overframe(canvas, tpl.astype(np.float32), r, ea, v2=v2, blank_p=mix.get("eaBlank", EA_BLANK_P))
         elif eff["fullfoil"] if mix is not None else (fullfoil > 0 and r.random() < fullfoil):
             # Starlight / Quarter Century: the whole card; Collector's-like: the illustration only
             ill = (PX0, PY0, PX1, PY1) if what == "pendulum" else (AX0, AY0, AX1, AY1)

@@ -125,15 +125,25 @@ export interface OwnMatch {
   /** Best cosine to any OTHER card's entry (the card back included), and that card. */
   other: number;
   otherCardId: number | null;
+  /**
+   * Best cosine to the card's own extended-art face (an entry with print 'ea', tools/lib/ea-artworks.ts; -Infinity
+   * when the index has none). Such an entry shares the first image's id, so it is kept out of `ownAll`: it must not
+   * stand in for that YGOPRODeck image. A Konami artwork `clearly` this close IS the extended-art face.
+   */
+  ea: number;
 }
 
 /** How close `q` is to its card's own YGOPRODeck vectors, and to the nearest other card. Synthetic entries are ignored. */
 export function matchOwn(q: Float32Array, index: LoadedIndex, cardId: number): OwnMatch {
-  const out: OwnMatch = { own: Number.NEGATIVE_INFINITY, ownImageId: null, ownAll: new Map(), other: Number.NEGATIVE_INFINITY, otherCardId: null };
+  const out: OwnMatch = { own: Number.NEGATIVE_INFINITY, ownImageId: null, ownAll: new Map(), other: Number.NEGATIVE_INFINITY, otherCardId: null, ea: Number.NEGATIVE_INFINITY };
   index.meta.entries.forEach((e, i) => {
     if (isAltArtwork(e.imageId)) return;
     const s = scoreEntry(q, index, i);
     if (e.cardId === cardId) {
+      if (e.print === 'ea') {
+        out.ea = Math.max(out.ea, s);
+        return;
+      }
       out.ownAll.set(e.imageId, s);
       if (s > out.own) [out.own, out.ownImageId] = [s, e.imageId];
     } else if (s > out.other) [out.other, out.otherCardId] = [s, e.cardId];

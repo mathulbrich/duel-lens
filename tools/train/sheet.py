@@ -10,11 +10,12 @@ from __future__ import annotations
 import json
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
 
-from common import REAL_DIR, SHEETS, index_entries, load_art_cache, pil_resize_224
+from common import EA_ART, REAL_DIR, SHEETS, index_entries, load_art_cache, pil_resize_224
 from synth import Library, render
 
 T = 112  # thumbnail size
@@ -186,7 +187,7 @@ def _row_sheet(rows, path, Z=2):
 def combined():
     """The combined retrain's effects, by eye (combined-retrain-report.md): each row starts with REAL footage, then
     renderings of the same artwork (or random ones for occluders) with the effect:
-      overframe  the real overframe (t6186, t6450; straightened) | _overframe cards brought to its size (x6)
+      overframe  the real overframe (t6186, t6450; straightened) | _overframe from its real face, at its size (x6)
       badge      DuelingBook's "1" and "10" pile tops (t950) | _badge cards at their size (x6)
       occluder   the real covered cards (partial study) | captured scenes with _occlude (x6)
       training   the 224 px training views the model sees: overframe / badge / occluder / all (x8 each)."""
@@ -209,23 +210,21 @@ def combined():
     realB = _warp_card(np.asarray(ov2), [(619.4, 453.4), (598, 546.4), (465.6, 514.6), (486, 423)], 96, 138)
     i = by_image[44001993]
     row = [Image.fromarray(realA).resize((96 * Z, 138 * Z), Image.LANCZOS), Image.fromarray(realB).resize((96 * Z, 138 * Z), Image.LANCZOS)]
-    for _ in range(6):
+    for _ in range(6 if lib.ea_for(i) is not None else 0):  # (D-OF5: only from its real face; none: no renders)
         tpl = lib.tpl["ritual"][r.integers(len(lib.tpl["ritual"]))].astype(np.float32)
         canvas = tpl.copy()
-        canvas[AY0:AY1, AX0:AX1] = cv2.resize(np.asarray(art[i]), (AX1 - AX0, AY1 - AY0), interpolation=cv2.INTER_AREA)
-        _overframe(canvas, tpl, np.asarray(art[i]), r)
+        _overframe(canvas, tpl, r, lib.ea_for(i))
         row.append(Image.fromarray(_small(canvas, 92, r)).resize((92 * Z, 134 * Z), Image.LANCZOS))
     rows.append(row)
-    # a second overframe row on other artworks, with their card-level rendering at full size
+    # a second overframe row: other cards WITH a real extended-art face, at full size
+    with_face = sorted(lib.ea_of)
     row = []
-    for _ in range(8):
-        j = int(r.integers(len(entries)))
-        if lib.kinds[j][0] != "normal":
-            continue
+    for _ in range(8 if with_face else 0):
+        j = int(with_face[int(r.integers(len(with_face)))])
         tpl = (lib.tpl.get(lib.kinds[j][1]) or lib.any)
         tpl = tpl[r.integers(len(tpl))].astype(np.float32)
         canvas = tpl.copy()
-        _overframe(canvas, tpl, np.asarray(art[j]), r)
+        _overframe(canvas, tpl, r, lib.ea_for(j))
         row.append(Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8)).resize((140, 204), Image.LANCZOS))
     rows.append(row)
     # ---- badge
@@ -272,11 +271,10 @@ def combined():
     for name, mix in (("overframe", {"overframe": 1.0}), ("badge", {"badge": 1.0}), ("occl", {"occl": 1.0}), ("all", MIX)):
         row = []
         for _ in range(8):
-            j = int(r.integers(len(entries)))
-            if name == "overframe" and lib.kinds[j][0] != "normal":
-                continue
+            j = int(with_face[int(r.integers(len(with_face)))]) if name == "overframe" and with_face else int(r.integers(len(entries)))
             o = int(r.integers(len(entries)))
-            row.append(thumb(render(np.asarray(art[j]), lib.kinds[j], lib, r, "video" if r.random() < 0.7 else "hard", mix=mix, other=np.asarray(art[o]))))
+            row.append(thumb(render(np.asarray(art[j]), lib.kinds[j], lib, r, "video" if r.random() < 0.7 else "hard", mix=mix, other=np.asarray(art[o]),
+                                    ea=lib.ea_for(j))))
         rows.append(row)
     _row_sheet(rows, SHEETS / "combined.png")
 
@@ -295,5 +293,64 @@ def timing():
         print(f"{lvl}: {(time.time() - t0) / n * 1000:.1f} ms/view")
 
 
+def ea():
+    """Extended-art prints (overframe2-brief.md, D-OF5: real faces only), by eye: `python sheet.py ea [out.png] [seed]`
+    (default data/train/sheets/ea.png); prints every card on the sheet with its name from data/overframe/ea-cards.json.
+      row 1  the real Magician (t6186, t6450; straightened) | its overframe renders at its size (x6, from its real face:
+             3 with the text written, 3 with the box blank and the top washed, _ea_blank)
+      row 2  overframe renders of 8 cards with a real extended-art face, full size (Library.ea_for; the last 3 blank)
+      row 3  their 224 px training views (mix overframe 1)."""
+    import cv2
+
+    from common import EA_INDEX, ROOT
+    from synth import _overframe
+
+    entries = index_entries()
+    art = load_art_cache()
+    lib = Library(entries)
+    by_image = {e["imageId"]: i for i, e in enumerate(entries)}
+    names = {c["id"]: c["name"] for c in json.load(open(EA_INDEX))} if EA_INDEX.exists() else {}
+    r = np.random.default_rng(int(sys.argv[3]) if len(sys.argv) > 3 else 7)
+    Z = 2
+    rows, drawn = [], []
+    ov = Image.open(ROOT / "data/debug/overframe/yt-WFORv4AsNoM-t6186.png").convert("RGB")
+    ov2 = Image.open(ROOT / "data/debug/overframe/yt-WFORv4AsNoM-t6450.png").convert("RGB")
+    realA = _warp_card(np.asarray(ov), [(538.3, 468.3), (531.7, 563.7), (395.3, 550.8), (401.7, 455.8)], 96, 138)
+    realB = _warp_card(np.asarray(ov2), [(619.4, 453.4), (598, 546.4), (465.6, 514.6), (486, 423)], 96, 138)
+    row = [Image.fromarray(realA).resize((96 * Z, 138 * Z), Image.LANCZOS), Image.fromarray(realB).resize((96 * Z, 138 * Z), Image.LANCZOS)]
+    i = by_image[44001993]
+    face = lib.ea_for(i)
+    if face is not None:
+        drawn.append((44001993, "3 text + 3 blank"))
+        for k in range(6):  # three with the text written, three with the box blank and the top washed
+            tpl = lib.tpl["ritual"][r.integers(len(lib.tpl["ritual"]))].astype(np.float32)
+            canvas = tpl.copy()
+            _overframe(canvas, tpl, r, face, blank=k >= 3)
+            row.append(Image.fromarray(_small(canvas, 92, r)).resize((92 * Z, 134 * Z), Image.LANCZOS))
+    rows.append(row)
+    with_face = sorted(lib.ea_of)
+    print(f"{len(with_face)} index entries have an extended-art face ({len(lib.ea_face)} files in {EA_ART})")
+    picks = [int(with_face[int(r.integers(len(with_face)))]) for _ in range(8)] if with_face else []
+    row = []
+    for n, j in enumerate(picks):  # the last three with the box blank
+        tpl = (lib.tpl.get(lib.kinds[j][1]) or lib.any)
+        tpl = tpl[r.integers(len(tpl))].astype(np.float32)
+        canvas = tpl.copy()
+        _overframe(canvas, tpl, r, lib.ea_for(j), blank=n >= 5)
+        row.append(Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8)).resize((140, 204), Image.LANCZOS))
+        drawn.append((lib.ea_of[j], n >= 5))
+    rows.append(row)
+    row = []
+    for j in picks:
+        row.append(thumb(render(np.asarray(art[j]), lib.kinds[j], lib, r, "video" if r.random() < 0.7 else "hard",
+                                mix={"overframe": 1.0}, ea=lib.ea_for(j))))
+    rows.append(row)
+    for cid, blank in drawn:
+        print(f"{cid}\t{names.get(cid, 'NOT IN ea-cards.json')}\t{blank if isinstance(blank, str) else ('blank box' if blank else 'text')}")
+    out = Path(sys.argv[2]) if len(sys.argv) > 2 else SHEETS / "ea.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _row_sheet([x for x in rows if x], out)
+
+
 if __name__ == "__main__":
-    {"calib": calib, "levels": levels, "foil": foil, "combined": combined, "time": timing}[sys.argv[1]]()
+    {"calib": calib, "levels": levels, "foil": foil, "combined": combined, "ea": ea, "time": timing}[sys.argv[1]]()

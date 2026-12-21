@@ -73,9 +73,11 @@ def screen(out_path: str, hyp_dirs: list[str], cks: list[str]):
                     s[back] = -2.0
                 top = torch.topk(s, 5)
                 rec["top"] = [[card_list[int(i)], round(float(v), 4)] for v, i in zip(top.values, top.indices)]
-                if m["cardId"] is not None:
+                if m["cardId"] is not None and m["cardId"] in pos:
                     t = float(s[pos[m["cardId"]]])
                     rec["truth"], rec["rank"] = round(t, 4), int((s > t).sum()) + 1
+                elif m["cardId"] is not None:  # a card the training index has no artwork of: no truth, kept for its top five
+                    rec["missing"] = True
                 res.setdefault(name, []).append(rec)
         results[ck] = res
         print(f"== {ck} ({time.time() - t0:.0f} s)", flush=True)
@@ -92,7 +94,7 @@ def report(path: str, pick: list[str], floor: float):
             for r in rows:
                 groups[(r["group"], r["mode"])].append(r)
             for (g, mode), rs in sorted(groups.items()):
-                ok = [r for r in rs if not r.get("noOutline")]
+                ok = [r for r in rs if not r.get("noOutline") and not r.get("missing")]
                 if not ok:
                     print(f"  {name:14s} {g:24s} {mode:5s} n {len(rs):3d} | no outline")
                     continue

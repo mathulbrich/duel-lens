@@ -224,7 +224,9 @@ async function main() {
   for (const cardRows of byCard.values()) {
     const covered = coveredArtworks(cardRows.map((r) => r.scores[deciderId].ownAll), rule);
     cardRows.forEach((r, k) => {
-      if (!covered[k]) r.decision = 'added';
+      // The extended-art face (build-index.ts, print 'ea') covers the Konami render it was cut from.
+      if (!covered[k] && r.scores[deciderId].ea >= rule.clearly) r.note = 'the extended-art face';
+      else if (!covered[k]) r.decision = 'added';
       else r.note = `YGOPRODeck image ${r.scores[deciderId].ownImageId}`;
     });
   }
@@ -286,7 +288,7 @@ async function main() {
       scores: Object.fromEntries(
         Object.entries(r.scores).map(([id, s]) => [
           id,
-          { own: r3(s.own), ownImageId: s.ownImageId, ownAll: Object.fromEntries([...s.ownAll].map(([k, v]) => [k, r3(v)])), other: r3(s.other), otherCardId: s.otherCardId },
+          { own: r3(s.own), ownImageId: s.ownImageId, ownAll: Object.fromEntries([...s.ownAll].map(([k, v]) => [k, r3(v)])), other: r3(s.other), otherCardId: s.otherCardId, ea: r3(s.ea) },
         ]),
       ),
     })),

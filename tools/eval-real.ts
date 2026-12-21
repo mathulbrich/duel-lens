@@ -28,6 +28,7 @@
 // Usage:
 //   npx tsx tools/eval-real.ts [--recognizer engine] [--model dinov2-small-duel] [--input userBox] [--no-detector]
 //   [--set data/realset/set.json] [--negatives data/realset/negatives.json] [--raw] [--limit N] [--out FILE]
+//   [--index-dir DIR]     (read the model's index from DIR instead of extension/data: a trial from build-index.ts --out-dir)
 //   [--suggest-floor F]   (the suggestions' floor for this run, instead of SUGGEST.floor: per-model calibration)
 //
 // Writes data/realset/results-engine-<model>.json (or --out); with another --set, results-engine-<model>.json
@@ -202,9 +203,12 @@ type Recognize = (frame: string, box: AxisBox) => Promise<Recognition>;
 
 // ---------- engine recogniser ----------
 
-/** Same as tools/debug-scan.ts's private loadIndexFromDisk (cited there; copied verbatim). */
+/** Where the indexes are read from: extension/data, or --index-dir (a trial index from build-index.ts --out-dir). */
+const indexDir = path.resolve(ROOT, arg('--index-dir') ?? 'extension/data');
+
+/** Same as tools/debug-scan.ts's private loadIndexFromDisk (cited there), reading from indexDir. */
 async function loadIndexFromDisk(spec: EmbeddingModelSpec): Promise<LoadedIndex> {
-  const base = path.join(ROOT, 'extension/data', `index-${spec.indexOf ?? spec.id}`);
+  const base = path.join(indexDir, `index-${spec.indexOf ?? spec.id}`);
   let meta: IndexMeta;
   let buf: Buffer;
   try {

@@ -31,6 +31,11 @@ ARTWORKS = ROOT / "data" / "artworks"
 CARD_BACK = ROOT / "data" / "card-back.jpg"
 CARD_BACK_FULL = ROOT / "data" / "raw" / "card-back-full.png"
 CARDS_JSON = ROOT / "extension" / "data" / "cards.json"
+# Extended-art ("overframe") prints (overframe2-brief.md, track ART): `<ygoprodeck-id>.png`, ygoresources' render of the
+# extended-art print's whole FACE without its effect text (name, stars, attribute, the see-through text box), 256x372;
+# optional (without it the overframe effect approximates the print from the index artwork). DL_EA_ART: another folder.
+EA_ART = Path(os.environ.get("DL_EA_ART", str(ROOT / "data" / "overframe" / "art")))
+EA_INDEX = ROOT / "data" / "overframe" / "ea-cards.json"
 BENCH_REPORT = ROOT / "data" / "bench" / "report-2026-09-28.json"
 CARDS_SMALL = ROOT / "data" / "bench" / "cards-small"
 FRAMES_DIR = ROOT / "data" / "debug" / "frames"
